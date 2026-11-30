@@ -14,6 +14,7 @@ import eml_parser.decode
 import eml_parser.parser
 import eml_parser.policy
 import eml_parser.regexes
+import tests.table
 
 MAIL = b"""From: Alice <alice@example.com>
 To: Bob <bob@example.org>
@@ -287,20 +288,16 @@ def test_huge_date_is_the_default_date() -> None:
     assert _parse_header(b'Date: ' + b'Mon ' * 20_000)['date'] == dt.datetime.fromisoformat(eml_parser.decode.default_date)
 
 
-def test_date_the_stdlib_fails_on_is_the_default_date(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Arrange: older Python versions raise a TypeError for some dates
-    original = email.policy.EmailPolicy.header_fetch_parse
+DATE_IS_READ_FROM_THE_RAW_VALUE_CASES = [
+    # The stdlib header class rewrites these values before they could be read: 0001 becomes 2001, +0099 becomes +0139.
+    ('Mon, 1 Jan 0001 10:00:00 +0000', '0001-01-01T10:00:00+00:00'),
+    ('Mon, 1 Jun 2025 10:00:00 +0099', eml_parser.decode.default_date),
+    ('Mon, 1 Jun 2025\r\n 10:00:00 +0200 (folded)', '2025-06-01T10:00:00+02:00'),
+]
 
-    def header_fetch_parse(self: email.policy.EmailPolicy, name: str, value: str) -> str:
-        if name.lower() == 'date':
-            raise TypeError('forced for test')
-        return original(self, name, value)
 
-    monkeypatch.setattr(email.policy.EmailPolicy, 'header_fetch_parse', header_fetch_parse)
-    policy = eml_parser.policy.CustomPolicy()
+def test_date_is_read_from_the_raw_value() -> None:
+    def check(value: str, expected: str) -> None:
+        assert eml_parser.policy.CustomPolicy().header_fetch_parse('Date', value) == expected
 
-    # Act
-    value = policy.header_fetch_parse('Date', 'Mon, 1 Jan 2024 10:00:00 +0000 (forced)')
-
-    # Assert
-    assert value == eml_parser.decode.default_date
+    tests.table.assert_all_cases(check, DATE_IS_READ_FROM_THE_RAW_VALUE_CASES)

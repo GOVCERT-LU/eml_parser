@@ -5,11 +5,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 ### Fixes
+- Fix a date with a UTC offset of 24 hours or more (`+2400`, `-9999`) in the Date field or a Received line aborting the parse with a `ValueError` (since v4.2.0; vulnerability report by @zohuyhieuzo03, thanks): the email module rejects such an offset, dateutil accepts it, and the datetime raises when its offset is read. Such a date is now invalid: the default date in `date`, no date in a Received line.
+- Fix long dates in Received lines taking time quadratic in the length of a run of digits (all versions): the date of a Received line is not bound by `MAX_PARSED_HEADER_SIZE`, and dateutil took 13.1 s for a date of a million digits (measured on master after v4.7.1, 13.3 s on v4.1.0, 14.7 s on v3.0.6). Dates longer than a line of RFC 5322 (998 characters, `decode.MAX_DATE_TEXT`, comments removed and whitespace collapsed) are invalid without being parsed: 0.09 s for the whole message.
 - Fix header fields being parsed again on every access by the parser in messages with more than 1 024 distinct header values (all versions; before v4.2.1 in every message): the stdlib parses a value on every access, and the process-wide cache of 1 024 parsed values added in v4.2.1 only covered messages with fewer values (v4.7.1, 8 000 Received fields: 3 stdlib parses per field, 1.76 s CPU, 241 MiB peak). The parsed values are now cached for one parse of a message only: one parse per field, 0.55 s, 128 MiB. The output is unchanged on `samples/`.
 - Fix the header cache keeping memory between messages (since v4.2.1): it held the parse trees of the last 1 024 values, about 125 times the size of a value, so five crafted mails of about 2 MiB left about 1 GiB held in the process after their parse. Nothing is kept between messages now. Messages with values repeated across many mails are parsed again in each mail: measured +10 % CPU on one pass over `samples/`, +54 % on 2 000 synthetic mails with repeated values.
 ### Changes
+- Dates are read by the rules of RFC 5322 (`decode.robust_string2date()`), a part out of range makes the date invalid (the default date):
+  - zone minutes 60 to 99 (`+0099` was `+01:39`) and other numeric offsets out of range (`-00:60` and `UTC-2400` were taken as UTC);
+  - three digit years are 1900 + year (`999` was 0999), four digit years are taken as written (`0001` was 2001), one digit and signed years are invalid (`-1` was 2000 with an offset of `-00:01`);
+  - the leap second 60 is taken as 59 (the date was invalid);
+  - digits of other scripts make a date invalid (a year in Arabic-Indic digits was 2000 in the Date field and 2025 in a Received line);
+  - the Date field is read from its raw value: the header class of the email module rewrote the value before.
+- On a corpus of 517 401 real mails, 271 dates change, all of them four digit years `0001` and `0002` written by a client for 2001 and 2002, which are now taken as written; no other value changes.
 - The private `CustomPolicy._fetch_fixed_header` is no longer an `lru_cache`, so its `cache_clear()` and `cache_info()` are gone. The cache for one parse is `policy.parsed_header_cache()`, used by `EmlParser.decode_email_bytes()`.
 ### Tests
+- Dates: a case table of RFC 5322 dates and values out of range, property tests for dates with a part out of range and for every four digit zone, and the scaling shape `header-value-received-date-digits`.
 - The scaling tests measure the header cache as it is used in production (no unbounded cache any more); new shape `header-fields-received-around-1024` and unit tests for one parse per field and no state between messages.
 
 ## [v4.7.1]

@@ -5,7 +5,6 @@ import decimal
 import email
 import email.errors
 import email.header
-import email.utils
 import enum
 import html
 import html.entities
@@ -280,6 +279,37 @@ def normalize_attribute_url(value: str, unescape: bool = True) -> str:
     return value
 
 
+# The longest text of a date which is parsed. RFC 5322 limits a line to 998 characters, a date cannot be longer without a token which does
+# not fit on a line (the date of a Received line is not bound by MAX_PARSED_HEADER_SIZE). dateutil takes time quadratic in the length of a
+# run of digits: a million digits take 13 seconds.
+MAX_DATE_TEXT = 998
+
+_MONTHS = {name: number for number, name in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), start=1)}
+
+# The zone names of RFC 5322 section 4.3 (and UTC, AST and ADT like the email module), in minutes east of UTC. Any other name, the military
+# letters included, is to be taken as "-0000", i.e. UTC with an unknown local zone.
+_ZONE_NAMES = {
+    'ut': 0, 'utc': 0, 'gmt': 0, 'z': 0, 'ast': -240, 'adt': -180, 'est': -300, 'edt': -240, 'cst': -360, 'cdt': -300, 'mst': -420, 'mdt': -360,
+    'pst': -480, 'pdt': -420,
+}  # fmt: skip
+
+# A date in the form of RFC 5322 section 3.3 and its obsolete forms of section 4.3, comments removed and whitespace collapsed. The numbers
+# are matched with any number of digits and a sign, so that values out of range are recognised as such and not left to dateutil.
+_RFC5322_DATE = regex.compile(
+    r"""(?:[a-z]++\.?+\s?+,?+\s?+)?+
+    (?P<day>[+-]?+\d++)\s?+(?P<month>[a-z]++)\.?+\s?+(?P<year>[+-]?+\d++)\s
+    (?P<hour>[+-]?+\d++):(?P<minute>[+-]?+\d++)(?::(?P<second>[+-]?+\d++)(?:\.(?P<fraction>\d++))?+)?+
+    (?:\s?+(?:(?P<offset>[+-]\d++)|(?P<zone>[a-z]++)))?+""",
+    regex.ASCII | regex.IGNORECASE | regex.VERBOSE,
+)
+
+# The numeric offset at the end of a date in another form (e.g. ISO 8601), after the time and an optional zone name.
+_TRAILING_OFFSET = regex.compile(
+    r'\d:\d++(?::\d++(?:\.\d++)?+)?+\s?+(?:[a-z]++\s?+)?+[+-](?P<hours>\d++)(?::(?P<minutes>\d++))?+\Z', regex.ASCII | regex.IGNORECASE
+)
+_WHITESPACE_RUN = regex.compile(r'\s++')
+
+
 def _dateutil_zone(name: str | None, offset: int | None) -> dt.tzinfo | None:
     """The time zone of a date parsed by dateutil: its numeric offset, else UTC for a zone name dateutil does not know.
 
@@ -291,16 +321,66 @@ def _dateutil_zone(name: str | None, offset: int | None) -> dt.tzinfo | None:
     return dt.UTC if name else None
 
 
+def _offset(hours: int, minutes: int) -> int | None:
+    """The offset in minutes of a zone, or None if it cannot be one: RFC 5322 allows minutes 00 to 59, datetime less than 24 hours."""
+    if minutes > 59 or hours > 23:
+        return None
+    return hours * 60 + minutes
+
+
+def _rfc5322_year(year: str) -> int | None:
+    """The year of a date as RFC 5322 reads it, or None for a sign, a single digit and years datetime cannot hold.
+
+    Two digits 00-49 are 2000-2049, other two and three digit years are 1900 + year, four or more digits are taken as written.
+    """
+    if not year.isdigit() or len(year) < 2:
+        return None
+    number = int(year)
+    if len(year) == 2:
+        return number + (2000 if number < 50 else 1900)
+    if len(year) == 3:
+        return number + 1900
+    return number if dt.MINYEAR <= number <= dt.MAXYEAR else None
+
+
+def _rfc5322_date(match: regex.Match[str]) -> dt.datetime | None:
+    """The date of a match of `_RFC5322_DATE`, or None if a part is out of the range of RFC 5322 (or datetime)."""
+    year = _rfc5322_year(match['year'])
+    if year is None or not all(match[part] is None or match[part].isdigit() for part in ('day', 'hour', 'minute', 'second')):
+        return None
+
+    if match['offset'] is not None:
+        digits = match['offset'][1:]
+        minutes = _offset(int(digits[:2]), int(digits[2:])) if len(digits) == 4 else None
+        if minutes is None:
+            return None
+        zone = dt.timezone(dt.timedelta(minutes=-minutes if match['offset'][0] == '-' else minutes))
+    else:
+        zone = dt.timezone(dt.timedelta(minutes=_ZONE_NAMES.get((match['zone'] or 'utc').lower(), 0)))
+
+    hour, minute = int(match['hour']), int(match['minute'])
+    second = int(match['second'] or 0)
+    # 60 is a leap second, which datetime cannot hold.
+    second = 59 if second == 60 else second
+    microsecond = int(match['fraction'][:6].ljust(6, '0')) if match['fraction'] else 0
+
+    try:
+        return dt.datetime(year, _MONTHS[match['month'][:3].lower()], int(match['day']), hour, minute, second, microsecond, tzinfo=zone)
+    except ValueError:
+        # a day the month does not have, or a time out of range
+        return None
+
+
 def robust_string2date(line: str) -> dt.datetime:
     """Parses a date string to a datetime.datetime object using different methods.
 
     It is guaranteed to always return a valid datetime.datetime object.
-    If first tries the built-in email module method for parsing the date according
-    to related RFC's.
-    If this fails, dateutil is tried (missing parts of the date are taken from 1970-01-01 and not from the current date).
-    If that fails as well, a datetime.datetime
-    object representing "1970-01-01 00:00:00 +0000" is returned.
-    In case there is no timezone information in the parsed date, we set it to UTC.
+    Comments are removed and whitespace is collapsed first. A date in the form of RFC 5322 (also its obsolete forms) is read with the rules
+    of RFC 5322: a part out of range (e.g. minutes 60 in the zone, an offset of 24 hours or more, 31 February, a one digit year) makes it
+    invalid, a leap second 60 is taken as 59. Other forms are parsed by dateutil (missing parts of the date are taken from 1970-01-01 and
+    not from the current date), but a numeric offset at the end must be in range as well. Texts longer than `MAX_DATE_TEXT` and texts with
+    digits other than ASCII digits are invalid. For an invalid date a datetime.datetime object representing "1970-01-01 00:00:00 +0000" is
+    returned. In case there is no timezone information in the parsed date, we set it to UTC.
 
     Args:
         line (str): A string which should be parsed.
@@ -308,27 +388,51 @@ def robust_string2date(line: str) -> dt.datetime:
     Returns:
         datetime.datetime: Returns a datetime.datetime object.
     """
-    # "." -> ":" replacement is for fixing bad clients (e.g. outlook express)
+    date_ = _parse_date(_WHITESPACE_RUN.sub(' ', noparenthesis(line, ' ')).strip())
 
-    # if the input is empty, we return a default date
-    if line == '':
+    if date_ is None:
         return DEFAULT_DATE
-
-    try:
-        date_ = email.utils.parsedate_to_datetime(line)
-    except (TypeError, ValueError, LookupError):
-        logger.debug('Exception parsing date "%s"', line, exc_info=True)
-
-        try:
-            # dateutil takes missing parts (e.g. the year) from the current date by default, which would make the
-            # result depend on the time of the analysis. Use a fixed default instead.
-            date_ = dateutil.parser.parse(line, default=_DATEUTIL_DEFAULT, tzinfos=_dateutil_zone)
-        except (AttributeError, ValueError, OverflowError, decimal.InvalidOperation):
-            # Now we are facing an invalid date.
-            return DEFAULT_DATE
 
     if date_.utcoffset() is None:
         return date_.replace(tzinfo=dt.UTC)
+
+    return date_
+
+
+def _parse_date(text: str) -> dt.datetime | None:
+    """The date of a text without comments and with collapsed whitespace, see `robust_string2date()`; None if it is no valid date."""
+    if text == '':
+        return None
+
+    if len(text) > MAX_DATE_TEXT:
+        logger.warning('Date of %d characters is longer than %d characters, it is not parsed.', len(text), MAX_DATE_TEXT)
+        return None
+
+    # int() and dateutil read digits of any script, which no date format uses.
+    if any(char.isdigit() and not char.isascii() for char in text):
+        return None
+
+    if (match := _RFC5322_DATE.fullmatch(text)) is not None and match['month'][:3].lower() in _MONTHS:
+        return _rfc5322_date(match)
+
+    return _dateutil_date(text)
+
+
+def _dateutil_date(text: str) -> dt.datetime | None:
+    """The date of a text in another form than RFC 5322 (e.g. ISO 8601) parsed by dateutil, or None if it is no valid date."""
+    if (offset := _TRAILING_OFFSET.search(text)) is not None:
+        digits = offset['hours'] + (offset['minutes'] or '')
+        if len(digits) != 4 or _offset(int(digits[:2]), int(digits[2:])) is None:
+            return None
+
+    try:
+        # dateutil takes missing parts (e.g. the year) from the current date by default, which would make the
+        # result depend on the time of the analysis. Use a fixed default instead.
+        date_ = dateutil.parser.parse(text, default=_DATEUTIL_DEFAULT, tzinfos=_dateutil_zone)
+        # raises for an offset datetime cannot hold (a zone name with an offset of 24 hours or more)
+        date_.utcoffset()
+    except (AttributeError, ValueError, OverflowError, decimal.InvalidOperation):
+        return None
 
     return date_
 

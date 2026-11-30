@@ -182,12 +182,10 @@ class CustomPolicy(email.policy.EmailPolicy):
             return self.unparsed_header_value(name, value), f'Header field "{header}" cannot be parsed, its raw value is used.'
 
     def _fetch_date(self, name: str, value: str) -> tuple[str, str | None]:
-        """The date of a *Date* field in ISO format, see `_fetch_fixed_header()`."""
-        try:
-            value = super().header_fetch_parse(name, value)
-        except TypeError as exc:
-            return eml_parser.decode.default_date, f'Error parsing date: {exc!s}.'
+        """The date of a *Date* field in ISO format, see `_fetch_fixed_header()`.
 
+        The raw value is parsed: the stdlib header class rewrites it (a year `0001` becomes 2001, a zone `+0099` becomes `+0139`).
+        """
         return eml_parser.decode.robust_string2date(value).isoformat(), None
 
 

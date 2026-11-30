@@ -263,6 +263,11 @@ SHAPES: dict[str, Shape] = {
     'header-value-subject-unclosed-encoded-words': Shape(
         lambda n: _message().replace(b'Subject: scaling', b'Subject: ' + b'=?a?q?x ' * n), (20_000, 40_000, 80_000), 'words'
     ),
+    # a long run of digits as the date of a Received line (not bound by MAX_PARSED_HEADER_SIZE): dateutil is quadratic in its length,
+    # so dates longer than a line of RFC 5322 (decode.MAX_DATE_TEXT) are not given to it
+    'header-value-received-date-digits': Shape(
+        lambda n: _message(headers=[f'Received: from a.example.test by mx.example.test; {"1" * n}']), (250_000, 500_000, 1_000_000), 'digits'
+    ),
     'header-value-authentication-results': Shape(
         lambda n: _message(
             headers=['Authentication-Results: mx.example.test;\r\n ' + ';\r\n '.join(f'spf=pass smtp.mailfrom=s{i}.example.test' for i in range(n))]

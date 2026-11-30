@@ -269,6 +269,8 @@ class TestWrongDeclaredCharset:
         assert set(eml_parser.decode.decode_body(data, 'utf-8')) == {' '}
 
 
+DEFAULT = eml_parser.decode.default_date
+
 MISSING_DATE_PARTS_NEVER_COME_FROM_THE_CURRENT_CLOCK_CASES = [
     ('March 2024', '2024-03-01T00:00:00+00:00'),
     ('Tue, 5 Mar', '1970-03-05T00:00:00+00:00'),
@@ -320,6 +322,93 @@ def test_offset_of_dateutil_dates_is_kept() -> None:
 
 def test_date_without_offset_is_utc() -> None:
     assert eml_parser.decode.robust_string2date('Mon, 5 Oct 2026 09:12:44.123').utcoffset() == dt.timedelta(0)
+
+
+DATES_FOLLOW_RFC_5322_CASES = [
+    # zone: sign and four digits, minutes 00-59; an offset of 24 hours or more cannot be held by datetime
+    ('Sun, 01 Jun 2025 12:34:56 +2359', '2025-06-01T12:34:56+23:59'),
+    ('Sun, 01 Jun 2025 12:34:56 -2359', '2025-06-01T12:34:56-23:59'),
+    ('Sun, 01 Jun 2025 12:34:56 -0000', '2025-06-01T12:34:56+00:00'),
+    ('Sun, 01 Jun 2025 12:34:56 +2400', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 -2400', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 +2460', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 +9999', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 -9999', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 +0099', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 +0060', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 -99999', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 +100', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 +0000000000000000000000001', DEFAULT),
+    # a numeric offset at the end of other forms is checked the same way
+    ('2025-06-01T12:00:00+25:00', DEFAULT),
+    ('2025-06-01T12:00:00+01:60', DEFAULT),
+    ('2025-06-01T12:00:00+01:30', '2025-06-01T12:00:00+01:30'),
+    ('Sun, 01 Jun 2025 12:34:56 +99:99', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 -00:60', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 GMT+99999', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 UTC-2400', DEFAULT),
+    ('Sun, 01 Jun 2025 12:34:56 GMT+0100', '2025-06-01T12:34:56-01:00'),
+    # zone names (RFC 5322 4.3), other names and military letters are -0000
+    ('Sun, 01 Jun 2025 12:34:56 EST', '2025-06-01T12:34:56-05:00'),
+    ('Sun, 01 Jun 2025 12:34:56 pdt', '2025-06-01T12:34:56-07:00'),
+    ('Sun, 01 Jun 2025 12:34:56 A', '2025-06-01T12:34:56+00:00'),
+    ('Sun, 01 Jun 2025 12:34:56 CEST', '2025-06-01T12:34:56+00:00'),
+    # years: 2 digits 00-49 = 2000+, 50-99 and 3 digits = 1900+, 4 digits as written; 1 digit, sign or beyond datetime invalid
+    ('Sun, 01 Jun 49 12:00:00 +0000', '2049-06-01T12:00:00+00:00'),
+    ('Sun, 01 Jun 50 12:00:00 +0000', '1950-06-01T12:00:00+00:00'),
+    ('Sun, 01 Jun 999 12:00:00 +0000', '2899-06-01T12:00:00+00:00'),
+    ('Mon, 01 Jan 0001 00:00:00 +0000', '0001-01-01T00:00:00+00:00'),
+    ('Sun, 01 Jun 02025 12:00:00 +0000', '2025-06-01T12:00:00+00:00'),
+    ('Sun, 01 Jun 0 12:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun 1 12:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun -1 12:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun 0000 12:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun 10000 12:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun 99999999 12:00:00 +0000', DEFAULT),
+    # time of day 00:00:00-23:59:60, the leap second 60 is taken as 59
+    ('Sun, 01 Jun 2025 23:59:60 +0000', '2025-06-01T23:59:59+00:00'),
+    ('Sun, 01 Jun 2025 12:00 +0000', '2025-06-01T12:00:00+00:00'),
+    ('Sun, 01 Jun 2025 24:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun 2025 12:60:00 +0000', DEFAULT),
+    ('Sun, 01 Jun 2025 12:00:61 +0000', DEFAULT),
+    ('Sun, 01 Jun 2025 -1:00:00 +0000', DEFAULT),
+    # the day must exist in the month
+    ('Sun, 29 Feb 2024 12:00:00 +0000', '2024-02-29T12:00:00+00:00'),
+    ('Sun, 29 Feb 2023 12:00:00 +0000', DEFAULT),
+    ('Sun, 00 Jun 2025 12:00:00 +0000', DEFAULT),
+    ('Sun, 32 Jun 2025 12:00:00 +0000', DEFAULT),
+    # comments and whitespace, also inside the date, and full month and day names
+    ('Sun, 01 Jun 2025 (a comment) 12:00:00 +0200 (CEST)', '2025-06-01T12:00:00+02:00'),
+    ('Sunday,   1   June\r\n 2025 12:00:00 +0200', '2025-06-01T12:00:00+02:00'),
+    # digits other than ASCII digits
+    ('Sun, 01 Jun \u0662\u0660\u0662\u0665 12:00:00 +0000', DEFAULT),
+    ('Sun, 01 Jun \uff12\uff10\uff12\uff15 12:00:00 +0000', DEFAULT),
+    # longer than a line of RFC 5322, without calling dateutil (quadratic in the length of a run of digits)
+    ('1' * (eml_parser.decode.MAX_DATE_TEXT + 1), DEFAULT),
+    ('Sun, 01 Jun 2025 12:00:00 +0000 ' + '(x) ' * 1_000, '2025-06-01T12:00:00+00:00'),
+]
+
+
+def test_dates_follow_rfc_5322() -> None:
+    def check(line: str, expected: str) -> None:
+        assert eml_parser.decode.robust_string2date(line).isoformat() == expected
+
+    tests.table.assert_all_cases(check, DATES_FOLLOW_RFC_5322_CASES)
+
+
+def test_long_date_is_not_given_to_dateutil(monkeypatch: pytest.MonkeyPatch) -> None:
+    def parse(*_args: typing.Any, **_kwargs: typing.Any) -> dt.datetime:
+        raise AssertionError('dateutil called')
+
+    monkeypatch.setattr(dateutil.parser, 'parse', parse)
+
+    assert eml_parser.decode.robust_string2date('1' * 1_000_000) == eml_parser.decode.DEFAULT_DATE
+
+
+@pytest.mark.parametrize('value', ['12:00 2025-06-01 +2400', '2025-06-01T12+2400', '2025-06-01 12h -9999', '2025-06-01 12:00 XYZ+2400'])
+def test_dateutil_offset_of_24_hours_is_an_invalid_date(value: str) -> None:
+    """An offset dateutil accepts but datetime cannot hold, in forms where it is not checked before dateutil, is an invalid date."""
+    assert eml_parser.decode.robust_string2date(value) == eml_parser.decode.DEFAULT_DATE
 
 
 def test_rfc2047_decode_keeps_undecodable_values() -> None:

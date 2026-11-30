@@ -250,6 +250,47 @@ def test_malformed_date(value: str) -> None:
     assert date.tzinfo is not None
 
 
+# The parts of an RFC 5322 date in the order they are written, with the range RFC 5322 (and datetime) allows each one.
+DATE_PARTS = ('day', 'hour', 'minute', 'second', 'zone hours', 'zone minutes')
+
+
+@st.composite
+def out_of_range_dates(draw: st.DrawFn) -> str:
+    """An RFC 5322 date with one part out of its range, written with the right number of digits where the grammar fixes it."""
+    naive = draw(st.datetimes(dt.datetime(1971, 1, 1), dt.datetime(2099, 12, 31)))  # noqa: DTZ001
+    part = draw(st.sampled_from(DATE_PARTS))
+    values = {'day': naive.day, 'hour': naive.hour, 'minute': naive.minute, 'second': naive.second, 'zone hours': 1, 'zone minutes': 0}
+    # beyond the range: the day after the last one of the month (or 0), hour 24, minute 60, second 61 (60 is a leap second), offset 24 h, 60 min
+    first_invalid = {'day': 32, 'hour': 24, 'minute': 60, 'second': 61, 'zone hours': 24, 'zone minutes': 60}
+    values[part] = draw(st.sampled_from((0, 99)) if part == 'day' and draw(st.booleans()) else st.integers(first_invalid[part], 99))
+    sign = draw(st.sampled_from('+-'))
+    return (
+        f'{values["day"]} {naive:%b %Y} {values["hour"]:02d}:{values["minute"]:02d}:{values["second"]:02d} '
+        f'{sign}{values["zone hours"]:02d}{values["zone minutes"]:02d}'
+    )
+
+
+@hypothesis.given(out_of_range_dates(), st.booleans())
+def test_out_of_range_date(value: str, in_received: bool) -> None:
+    """H4: a date with a part out of range is invalid, in the Date field and in a Received line, and does not fail the parse."""
+    if in_received:
+        received = parse(message(['From: a@example.org', f'Received: from a.example.org by b.example.org; {value}']))['header']['received']
+        assert received[0].get('date') is None
+    else:
+        assert parse(message(['From: a@example.org', f'Date: {value}']))['header']['date'] == eml_parser.decode.DEFAULT_DATE
+
+
+@hypothesis.given(st.datetimes(dt.datetime(1971, 1, 1), dt.datetime(2099, 12, 31)), st.sampled_from('+-'), st.integers(0, 99), st.integers(0, 99))  # noqa: DTZ001
+def test_any_numeric_zone(naive: dt.datetime, sign: str, hours: int, minutes: int) -> None:
+    """H4: a zone of four digits is the offset it stands for if it is less than 24 hours with minutes 00-59, else the date is invalid."""
+    naive = naive.replace(microsecond=0)
+    value = f'{naive:%a, %d %b %Y %H:%M:%S} {sign}{hours:02d}{minutes:02d}'
+    offset = dt.timedelta(hours=hours, minutes=minutes) * (-1 if sign == '-' else 1)
+    expected = eml_parser.decode.DEFAULT_DATE if hours > 23 or minutes > 59 else naive.replace(tzinfo=dt.timezone(offset))
+
+    assert parse(message(['From: a@example.org', f'Date: {value}']))['header']['date'] == expected
+
+
 # --- H5: trace fields ---------------------------------------------------------------------------------------------------------------------
 
 public_ips = st.ip_addresses(v=4).filter(lambda ip: ip.is_global).map(str)
