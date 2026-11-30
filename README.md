@@ -114,6 +114,13 @@ Fields are only present when there is something to report (for example `authenti
 `anomaly` lists `filename-bidi-control`, `filename-control-chars`, `filename-double-extension`,
 `filename-trailing-dot-or-space`, `filename-padding` and `extension-content-mismatch` when they apply.
 
+### Attachment file names
+
+`filename` is the name given in the message (`Content-Disposition` or `Content-Type`), decoded but otherwise as the
+sender wrote it. It is kept unchanged as evidence and can contain `../`, `/`, `\`, a drive letter or control
+characters. Never use it as a path: when writing attachments to disk, name the files yourself, e.g. after the SHA-256
+in `hash`.
+
 ### Example
 
 This is the (abridged) result for a small phishing message with failing authentication, an obfuscated IP in a link, a
