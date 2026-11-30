@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v4.7.2]
 ### Fixes
 - Fix a date with a UTC offset of 24 hours or more (`+2400`, `-9999`) in the Date field or a Received line aborting the parse with a `ValueError` (since v4.2.0; vulnerability report by @zohuyhieuzo03, thanks): the email module rejects such an offset, dateutil accepts it, and the datetime raises when its offset is read. Such a date is now invalid: the default date in `date`, no date in a Received line.
 - Fix long dates in Received lines taking time quadratic in the length of a run of digits (all versions): the date of a Received line is not bound by `MAX_PARSED_HEADER_SIZE`, and dateutil took 13.1 s for a date of a million digits (measured on master after v4.7.1, 13.3 s on v4.1.0, 14.7 s on v3.0.6). Dates longer than a line of RFC 5322 (998 characters, `decode.MAX_DATE_TEXT`, comments removed and whitespace collapsed) are invalid without being parsed: 0.09 s for the whole message.
