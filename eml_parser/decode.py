@@ -366,8 +366,8 @@ def _rfc5322_date(match: regex.Match[str]) -> dt.datetime | None:
 
     try:
         return dt.datetime(year, _MONTHS[match['month'][:3].lower()], int(match['day']), hour, minute, second, microsecond, tzinfo=zone)
-    except ValueError:
-        # a day the month does not have, or a time out of range
+    except (OverflowError, ValueError):
+        # a day the month does not have, or a time out of range (OverflowError if a part exceeds a C int)
         return None
 
 

@@ -592,3 +592,27 @@ def test_policy_and_part_data_are_importable_from_the_parser_module() -> None:
     # Assert
     assert isinstance(policy, eml_parser.policy.CustomPolicy)
     assert eml_parser.parser.PartData.__dataclass_fields__.keys() >= {'kind', 'data', 'sha256'}
+
+
+@pytest.mark.parametrize(
+    'date', ['99999999999 Jun 2025 12:00:00', '01 Jun 2025 99999999999:00:00', '01 Jun 2025 12:99999999999:00', '01 Jun 2025 12:00:99999999999']
+)
+@pytest.mark.parametrize('location', ['message', 'received', 'text part'])
+def test_date_part_beyond_c_int_does_not_abort_the_parse(date: str, location: str) -> None:
+    """Datetime raises OverflowError instead of ValueError for such a part."""
+    # Arrange
+    header = f'Received: from a.example.org by b.example.org; {date} +0000' if location == 'received' else f'Date: {date} +0000'
+    text_part = 'Content-Type: text/plain\r\n\r\nhttp://www.example.com/\r\n'
+    raw = {
+        'message': f'{header}\r\n{text_part}',
+        'received': f'{header}\r\n{text_part}',
+        'text part': f'Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n{header}\r\n{text_part}--x--\r\n',
+    }[location]
+
+    # Act
+    parsed = eml_parser.parser.EmlParser(include_raw_body=True).decode_email_bytes(raw.encode())
+
+    # Assert
+    assert parsed['header']['date'] == eml_parser.decode.DEFAULT_DATE
+    assert [received.get('date') for received in parsed['header']['received']] == ([None] if location == 'received' else [])
+    assert parsed['body'][0]['uri'] == ['http://www.example.com/']

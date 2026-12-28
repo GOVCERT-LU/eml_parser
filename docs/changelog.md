@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.3]
+### Fixes
+- Fix a date with a day, hour, minute or second of 2^31 or more (`Sun, 01 Jun 2025 99999999999:00:00 +0000`) in the Date field of the message or of a text part, or in a Received line, aborting the parse with an `OverflowError` (all versions since v1.12.0 and most earlier ones; vulnerability report by Chris Purcell (L3Digital LLC), @chrisdpurcell, thanks): datetime raises it instead of a `ValueError` for numbers which do not fit a C int. Such a date is now invalid, like any other with a part out of range: the default date in `date`, no date in a Received line.
+### Tests
+- Dates: cases and property tests for parts beyond a C int, in the Date field of the message and of a text part and in a Received line.
+
 ## [v4.7.2]
 ### Fixes
 - Fix a date with a UTC offset of 24 hours or more (`+2400`, `-9999`) in the Date field or a Received line aborting the parse with a `ValueError` (since v4.2.0; vulnerability report by @zohuyhieuzo03, thanks): the email module rejects such an offset, dateutil accepts it, and the datetime raises when its offset is read. Such a date is now invalid: the default date in `date`, no date in a Received line.
