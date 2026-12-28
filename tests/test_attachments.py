@@ -1,5 +1,6 @@
 """Tests for `eml_parser.attachments` and `eml_parser.anomalies`: attachment entries, names, hashes and anomalies."""
 
+import base64
 import binascii
 import email
 import email.message
@@ -231,3 +232,33 @@ def test_invalid_attachment_data_drops_the_attachments(monkeypatch: pytest.Monke
 
     # Assert
     assert 'attachment' not in result
+
+
+# Messages with a header field the stdlib fails to refold, each on some Python version at least.
+UNSERIALIZABLE_MESSAGE_CASES = [
+    b'To: =?utf-8?b?Cg?=\xe2\n\nbody\n',  # ValueError
+    b'X-Test: a\x1db: c\n\nbody\n',  # HeaderParseError, a line separator followed by a field name
+    b'Content-Transfer-Encoding: ' + b'(' * 500 + b'\n\nbody\n',  # RecursionError
+]
+
+
+def test_attached_message_with_malformed_header_field_is_kept_as_it_is() -> None:
+    def check(message: bytes) -> None:
+        parser = eml_parser.parser.EmlParser(include_attachment_data=True)
+
+        attachment = parser.decode_email_bytes(b'Content-Type: message/rfc822\n\n' + message)['attachment'][0]
+
+        assert base64.b64decode(attachment['raw']) == message
+
+    tests.table.assert_all_cases(check, UNSERIALIZABLE_MESSAGE_CASES)
+
+
+def test_verbatim_policy_can_write_any_text() -> None:
+    # Arrange: an 8-bit byte, a lone surrogate which is none, and text the parser stored when it repaired the field
+    value = 'a\udcffb\ud800c\u00e9'
+
+    # Act
+    field = eml_parser.attachments.VerbatimPolicy().fold_binary('X', value)
+
+    # Assert
+    assert field == b'X: a\xffb\xef\xbf\xbdc\xc3\xa9\n'

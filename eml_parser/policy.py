@@ -27,6 +27,9 @@ _ADDRESS_HEADERS = frozenset(('sender', 'resent-sender', 'to', 'resent-to', 'cc'
 _MIME_PARAMETER_HEADERS = frozenset(('content-type', 'content-disposition'))
 _MAX_PARAMETER_TEXT = 32 * 1024
 
+# The digits of a section number beyond the 640 which `int()` accepts whatever its limit is set to (4 300 by default).
+_OVERLONG_SECTION_NUMBER_REGEX = regex.compile(r'\*[0-9]{640}\K[0-9]++')
+
 
 class HeaderParsingLimitDefect(email.errors.HeaderDefect):
     """The message has more header fields or header bytes than are parsed in structured form, see `limit_header_parsing()`."""
@@ -34,8 +37,8 @@ class HeaderParsingLimitDefect(email.errors.HeaderDefect):
 
 # Defects of the stdlib address parser for values it renders without some of their addresses, or with made-up ones: an unterminated
 # quote takes the rest of the value (`"John <a@b.example>` is a local part, `Cc: "` gives `<>`), and the text after an address is an
-# invalid mailbox (`a@b.example x <c@d.example>` gives `a@b.example, <>`). Older Python versions raise on some of these values instead.
-_LOSSY_ADDRESS_DEFECTS = frozenset(('end of header inside quoted string', 'invalid address in address-list'))
+# invalid mailbox (`a@b.example x <c@d.example>` gives `a@b.example, <>`, in a group `a@b.example`). Older Python versions raise on some of these values instead.
+_LOSSY_ADDRESS_DEFECTS = frozenset(('end of header inside quoted string', 'invalid address in address-list', 'invalid mailbox in mailbox-list'))
 
 
 class LossyAddressParseError(IndexError):
@@ -90,6 +93,17 @@ class CustomPolicy(email.policy.EmailPolicy):
         # Policies are immutable; the stdlib accepts any declared class attribute as keyword. The typeshed stubs do not know ours.
         custom: dict[str, typing.Any] = {'email_regex': email_regex}
         super().__init__(max_line_length=0, refold_source='none', **custom)
+
+    def header_source_parse(self, sourcelines: list[str]) -> tuple[str, str]:
+        """Store a header field, with the section numbers of its MIME parameters (`name*0`, RFC 2231) cut to a length `int()` accepts.
+
+        The stdlib converts them on every access to a parameter, also while it parses the message.
+        """
+        name, value = super().header_source_parse(sourcelines)
+        if name.lower() in _MIME_PARAMETER_HEADERS:
+            value = _OVERLONG_SECTION_NUMBER_REGEX.sub('', value)
+
+        return name, value
 
     def header_fetch_parse(self, name: str, value: str) -> str:
         """Pass the name/value to the parent header_fetch_parse method for proper parsing, unless the value is too long to be parsed in reasonable time.
@@ -175,7 +189,7 @@ class CustomPolicy(email.policy.EmailPolicy):
 
         try:
             return super().header_fetch_parse(name, value), None
-        except (IndexError, ValueError):
+        except eml_parser.constants.STDLIB_HEADER_ERRORS:
             # The stdlib parsers fail on some malformed values, e.g. on a parameter `name*` without a value (IndexError) or with a
             # NUL in its RFC 2231 charset (ValueError) in Content-Type or Content-Disposition. This happens while the stdlib
             # parses the message, so the raw value is used instead.

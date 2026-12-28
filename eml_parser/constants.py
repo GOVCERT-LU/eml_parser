@@ -1,5 +1,6 @@
 """Static tables used by the parser."""
 
+import email.errors
 import string
 
 # Common file name extensions: a bare "invoice.pdf" in a text is a file name, not a domain. An extension which is a TLD (zip, mov, sh, py, ...)
@@ -65,3 +66,7 @@ ALWAYS_PARSED_HEADERS = frozenset(
 
 # Characters allowed in a header field name (RFC 5322 ftext): printable ASCII except space and colon.
 FIELD_NAME_BYTES = (string.ascii_letters + string.digits + string.punctuation.replace(':', '')).encode()
+
+# What the header parsers and generators of the stdlib raise on malformed values. They have no error contract: the type depends on the
+# value and on the Python version (bug 27257). Errors which are no fault of the input (NameError, MemoryError, OSError, ...) are not included.
+STDLIB_HEADER_ERRORS = (ArithmeticError, AttributeError, LookupError, RecursionError, TypeError, ValueError, email.errors.MessageError)

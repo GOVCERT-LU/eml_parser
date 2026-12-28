@@ -154,6 +154,15 @@ def test_sender(mailbox: Mailbox) -> None:
     assert parse(message([f'From: {mailbox.text}', 'Subject: test']))['header']['from'] == mailbox.address
 
 
+@hypothesis.given(st.lists(addresses, min_size=1, max_size=3), addresses, st.sampled_from(('{} <{}>', '"{} <{}>', '{}\n <{}>', '{} <{}> x', 'g: {} <{}>;')))
+def test_address_in_brackets_is_the_sender(spoofed: list[str], real: str, form: str) -> None:
+    """H2: addresses in front of the one in brackets are its display name, also without quotes."""
+    header = parse(message([f'From: {form.format(" ".join(spoofed), real)}', 'Subject: test']))['header']
+
+    assert header['from'] == real.lower()
+    assert header.get('from_addresses', [real.lower()]) == list(dict.fromkeys(address.lower() for address in (*spoofed, real)))
+
+
 @hypothesis.given(addresses, addresses, st.sampled_from(('quoted', 'encoded', 'comment', 'angle-in-name')))
 def test_spoofed_display_name(real: str, spoofed: str, form: str) -> None:
     """H2: an address in the display name or a comment (`"ceo@bank.example" <evil@x.example>`) is never reported as the sender."""

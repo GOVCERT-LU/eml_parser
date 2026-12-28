@@ -91,7 +91,7 @@ def _stored_payload(part: email.message.Message) -> str:
     encoded as UTF-8.
     """
     if str(part.get('content-transfer-encoding', '')).lower() in _DECODED_TRANSFER_ENCODINGS:
-        data = typing.cast('str', payload_text(part)).encode('utf-8', 'surrogateescape')
+        data = eml_parser.decode.encode_stored_text(typing.cast('str', payload_text(part)))
     else:
         data = typing.cast('bytes', part.get_payload(decode=True))
 

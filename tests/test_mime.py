@@ -430,3 +430,25 @@ def test_text_parts_know_whether_they_are_html() -> None:
     )
 
     assert [part.html for part in eml_parser.mime.text_parts(msg, 100)] == [False, True]
+
+
+def test_overlong_section_number_of_a_multipart_parameter_keeps_the_boundary() -> None:
+    # Arrange: the stdlib converts the number of a parameter section while it looks for the boundary, int() refuses more than 4 300 digits
+    raw = b'Content-Type: multipart/mixed; name*' + b'9' * 5_000 + b'=x; boundary=X\n\n--X\n\nhttp://www.example.com/\n--X--\n'
+
+    # Act
+    result = eml_parser.parser.EmlParser(include_raw_body=True).decode_email_bytes(raw)
+
+    # Assert
+    assert result['body'][0]['uri'] == ['http://www.example.com/']
+
+
+def test_multipart_without_boundary_which_decodes_to_lone_surrogates() -> None:
+    # Arrange: the UTF-7 text of a multipart part which cannot be split decodes to a surrogate which stands for no byte
+    raw = b'Content-Type: multipart/mixed; charset=utf-7\nContent-Transfer-Encoding: quoted-printable\n\n\xff+2AA-\nhttp://www.example.com/\n'
+
+    # Act
+    result = eml_parser.parser.EmlParser(include_raw_body=True).decode_email_bytes(raw)
+
+    # Assert
+    assert result['body'][0]['uri'] == ['http://www.example.com/']

@@ -236,9 +236,8 @@ def test_addresses_of_a_value_the_stdlib_fails_on() -> None:
     assert found == ['test@example.com']
 
 
-def test_addresses_fall_back_to_regex_if_the_header_class_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Arrange: some Python versions raise a ValueError in get_all() for the value, then the header class of the stdlib
-    # (which fails on it as well) is tried on the compat32 values
+def test_addresses_fall_back_to_regex(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange: some Python versions raise a ValueError in get_all() for the value
     msg = email.message_from_bytes((SAMPLES / 'sample_bug27257.eml').read_bytes(), policy=email.policy.default)
     original_get_all = email.message.Message.get_all
 
@@ -286,7 +285,7 @@ def test_raw_items_are_not_parsed() -> None:
     assert msg.policy is email.policy.default
 
 
-def test_sender_which_the_address_parser_fails_on_is_replaced() -> None:
+def test_sender_without_an_address_is_left_out() -> None:
     # Arrange: an unterminated quote makes the stdlib address parser raise (bug 27257)
     raw = b'From: "\nTo: b@example.com\n\nbody'
 
@@ -298,8 +297,8 @@ def test_sender_which_the_address_parser_fails_on_is_replaced() -> None:
     assert header['to'] == ['b@example.com']
 
 
-def test_sender_falls_back_to_the_compat32_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Arrange: some Python versions raise a ValueError for malformed values, then the raw value is decoded
+def test_sender_falls_back_to_regex(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange: some Python versions raise a ValueError for malformed values
     msg = email.message_from_bytes(b'From: =?utf-8?q?J=C3=B6rg?= <joerg@example.com>\n\nbody', policy=email.policy.default)
     original_get = email.message.Message.get
 
@@ -315,6 +314,26 @@ def test_sender_falls_back_to_the_compat32_value(monkeypatch: pytest.MonkeyPatch
 
     # Assert
     assert sender == 'joerg@example.com'
+
+
+# (raw value the stdlib address parser fails on, value in the result). It is shown completely, and 8-bit bytes which are not UTF-8 are
+# U+FFFD, never characters of a guessed charset.
+UNPARSABLE_ADDRESS_FIELD_CASES = [
+    (b'"PayPal <service@example.com> <evil@bad.example>', '"PayPal <service@example.com> <evil@bad.example>'),
+    (b'"x =?utf-8?q?M=C3=BCller?= <a@b.example>', '"x M\u00fcller <a@b.example>'),
+    ('"M\u00fcller <a@b.example>'.encode(), '"M\u00fcller <a@b.example>'),
+    ('"\u0418\u0432\u0430\u043d <a@b.example>'.encode('cp1251'), '"\ufffd\ufffd\ufffd\ufffd <a@b.example>'),
+]
+
+
+@pytest.mark.parametrize('name', ['From', 'To', 'Cc'])
+def test_unparsable_address_field_is_shown_completely(name: str) -> None:
+    def check(value: bytes, expected: str) -> None:
+        header = eml_parser.parser.EmlParser().decode_email_bytes(name.encode() + b': ' + value + b'\n\nbody')['header']
+
+        assert header['header'][name.lower()] == [expected]
+
+    tests.table.assert_all_cases(check, UNPARSABLE_ADDRESS_FIELD_CASES)
 
 
 # (Delivered-To value, addresses): Delivered-To is no address field of the stdlib; it used to be parsed from its decoded text
@@ -335,3 +354,108 @@ def test_delivered_to_is_parsed_as_address_list() -> None:
         assert eml_parser.parser.EmlParser().decode_email_bytes(raw)['header']['delivered_to'] == expected
 
     tests.table.assert_all_cases(check, DELIVERED_TO_CASES)
+
+
+# (From value, sender, addresses if they are not just the sender). All of them are malformed, the sender is the one mail clients show
+# (compared with Thunderbird).
+MALFORMED_SENDER_CASES = [
+    # The text in front of the brackets is a display name.
+    ('service@bank.example <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('Bank <service@bank.example> <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('"Bank <service@bank.example> <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example\n <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    (f'service@bank.example{" " * 9_000}<evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example <evil@bad.example> junk', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example \\"x <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    # What the brackets may look like.
+    ('service@bank.example <evil@bad.example', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example <<evil@bad.example>>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example <mailto:evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example < evil @ bad.example >', 'evil@bad.example', None),
+    ('service@bank.example <"evil"@bad.example>', '"evil"@bad.example', ['service@bank.example', '"evil"@bad.example']),
+    ('service@bank.example <=?utf-8?q?evil=40bad.example?=>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('service@bank.example <evil@b\u00e0d.example>', 'evil@b\u00e0d.example', ['service@bank.example', 'evil@b\u00e0d.example']),
+    # Comments, quoted strings and the name of a group are no addresses, unless there is no other one.
+    ('x@y.example <evil@bad.example> (<a@b.example>)', 'evil@bad.example', ['x@y.example', 'evil@bad.example', 'a@b.example']),
+    ('x@y.example <evil@bad.example> "<a@b.example>"', 'evil@bad.example', ['x@y.example', 'evil@bad.example', 'a@b.example']),
+    (f'x@y.example {"(" * 4_200}a@b.example{")" * 4_200} <evil@bad.example>', 'evil@bad.example', ['x@y.example', 'a@b.example', 'evil@bad.example']),
+    ('service@bank.example:<evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('g: service@bank.example <evil@bad.example>;', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('evil@bad.example" :', 'evil@bad.example', None),
+    # The first of several mailboxes.
+    ('Bank, x@y.example <evil@bad.example>, <a@b.example>', 'evil@bad.example', ['x@y.example', 'evil@bad.example', 'a@b.example']),
+    ('evil@bad.example, x@y.example z <a@b.example>', 'evil@bad.example', ['evil@bad.example', 'x@y.example', 'a@b.example']),
+]
+
+
+def test_sender_of_a_malformed_from_field_is_the_one_mail_clients_show() -> None:
+    def check(value: str, sender: str, addresses: list[str] | None) -> None:
+        header = eml_parser.parser.EmlParser().decode_email_bytes(f'From: {value}\n\nbody'.encode())['header']
+
+        assert header['from'] == sender
+        if addresses is not None:
+            assert header['from_addresses'] == addresses
+        assert header['defect'] == ['InvalidHeaderDefect: The From field is malformed.']
+
+    tests.table.assert_all_cases(check, MALFORMED_SENDER_CASES)
+
+
+# (From value, sender, addresses or None if there is no such field)
+VALID_SENDER_CASES = [
+    ('Bank <a@b.example>', 'a@b.example', None),
+    ('a@b.example (A@B.example)', 'a@b.example', None),
+    ('John Doe', 'john doe', None),
+    ('"service@bank.example" <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('=?utf-8?q?service=40bank.example?= <evil@bad.example>', 'evil@bad.example', ['service@bank.example', 'evil@bad.example']),
+    ('evil@bad.example (service@bank.example)', 'evil@bad.example', ['evil@bad.example', 'service@bank.example']),
+    ('a@b.example, Doe <c@d.example>', 'a@b.example', ['a@b.example', 'c@d.example']),
+    ('Doe, John <a@b.example>', 'a@b.example', None),
+    ('g: a@b.example, c@d.example;', 'a@b.example', ['a@b.example', 'c@d.example']),
+    # The stdlib joins the words in front of the "@".
+    ('"Bank" evil@bad.example', '"bank evil"@bad.example', ['evil@bad.example']),
+]
+
+
+def test_sender_addresses_are_listed_if_there_are_others_than_the_sender() -> None:
+    def check(value: str, sender: str, addresses: list[str] | None) -> None:
+        header = eml_parser.parser.EmlParser().decode_email_bytes(f'From: {value}\n\nbody'.encode())['header']
+
+        assert header['from'] == sender
+        assert header.get('from_addresses') == addresses
+        assert 'defect' not in header
+
+    tests.table.assert_all_cases(check, VALID_SENDER_CASES)
+
+
+def test_repeated_from_field_is_a_defect() -> None:
+    # Arrange: the first field is malformed and has no address
+    raw = b'From: "\nFrom: a@b.example\nFrom: <c@d.example>\n\nbody'
+
+    # Act
+    header = eml_parser.parser.EmlParser().decode_email_bytes(raw)['header']
+
+    # Assert
+    assert header['from'] == 'a@b.example'
+    assert header['from_addresses'] == ['a@b.example', 'c@d.example']
+    assert header['defect'] == [
+        'InvalidHeaderDefect: The message has more than one From field.',
+        'InvalidHeaderDefect: The From field is malformed.',
+    ]
+
+
+# (raw value of a malformed address field, addresses): none is cut at a character which could not be decoded, and none is lost
+MALFORMED_ADDRESS_LIST_CASES = [
+    (b'a@b.example <c@b\xe0d.example>', ['a@b.example', 'c@b\ufffdd.example']),
+    ('a@b.example <c@b\u00e0d.example>'.encode(), ['a@b.example', 'c@b\u00e0d.example']),
+    (b'g: a@b.example <c@d.example>, e@f.example;', ['a@b.example', 'c@d.example', 'e@f.example']),
+]
+
+
+@pytest.mark.parametrize('name', ['To', 'Cc', 'Delivered-To'])
+def test_addresses_of_a_malformed_field_are_complete(name: str) -> None:
+    def check(value: bytes, addresses: list[str]) -> None:
+        header = eml_parser.parser.EmlParser().decode_email_bytes(name.encode() + b': ' + value + b'\n\nbody')['header']
+
+        assert header[name.lower().replace('-', '_')] == addresses
+
+    tests.table.assert_all_cases(check, MALFORMED_ADDRESS_LIST_CASES)

@@ -507,6 +507,9 @@ CHARACTER_REFERENCE_DECODING_CASES = [
     ('&unknown; &zz &#;', '&unknown; &zz &#;', '&unknown; &zz &#;'),
     # invalid code points are replaced as by browsers (and html.unescape())
     ('&#0; &#x110000; &#xD800; &#128;', '\ufffd \ufffd \ufffd \u20ac', '\ufffd \ufffd \ufffd \u20ac'),
+    # numbers of any length, int() refuses more than 4 300 decimal digits
+    (f'&#{"9" * 5_000}; &#x{"f" * 5_000};', '\ufffd \ufffd', '\ufffd \ufffd'),
+    (f'&#{"0" * 5_000}58; &#x{"0" * 5_000}3A; &#{"0" * 5_000};', ': : \ufffd', ': : \ufffd'),
     # resolved once only
     ('&amp;#58; &#38;#58; &#&#53;&#56;;', '&#58; &#58; &#58;', '&#58; &#58; &#58;'),
 ]

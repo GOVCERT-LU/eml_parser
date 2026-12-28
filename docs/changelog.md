@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.4]
+**Security notice:** versions 3.0.0 to 4.7.3 (older ones were not tested) can be stopped by a single small crafted message. `decode_email()` and `decode_email_bytes()` raise an uncaught exception with default options, so no result is returned and the indicators in that message are not extracted; an application which does not handle the exception can stop. Other messages are not affected, and no data is disclosed or modified. Upgrading is recommended for everyone who parses mail from untrusted senders.
+### Security
+- Fix malformed values aborting the parse with an exception (found by mutating real mails; the versions are those tested, older ones than v3.0.0 were not):
+  - a numeric character reference of more than 4 300 decimal digits (`&#999...;`) in a text part, `ValueError` (since v4.7.1). It is U+FFFD now, as in browsers, and leading zeros are ignored;
+  - more than about 500 nested comments (`(((...`) in `Content-Type`, `Content-Disposition`, `Content-Transfer-Encoding`, `MIME-Version` or `Message-ID`, or more than 4 096 closed ones in an address field, `RecursionError` (v3.0.0 and later);
+  - `From`, `To`, `Cc` or `Delivered-To` with a value like `, .@` on Python 3.11, `TypeError` (v3.0.0 and later);
+  - an encoded word which decodes to a lone surrogate in `Delivered-To`, `KeyError` (v3.0.0 and later, except v4.7.0), or next to one with the charset `idna` in `Cc` or `Delivered-To`, `UnicodeError` (v3.0.0 and later);
+  - an encoded word with a NUL in its charset in `Subject`, `ValueError` (v3.0.0 and later);
+  - a `Content-Type` parameter with a section number of more than 4 300 digits (`name*999...=x`), `ValueError` (v3.0.0 and later). Numbers of more than 640 digits are cut to that length;
+  - a multipart part which cannot be split and whose text decodes to a lone surrogate (UTF-7), `UnicodeEncodeError` (since v4.7.0);
+  - an attached message with a header field the stdlib cannot write again: an encoded line break next to an 8-bit byte in an address field, `ValueError` (v3.0.0 and later), a line separator such as `\x1d` on Python 3.11, `HeaderParseError` (since v4.1.0), or nested comments, `RecursionError`. The header fields of such a message are written as they are now.
+### Added
+- `header.from_addresses`: all addresses in the `From` fields in order of appearance, also those in display names and comments. It is only present if they are not just the sender in `header.from`.
+- `header.defect` reports a malformed `From` field and more than one `From` field, mail clients may disagree about the sender of such a message.
+### Fixes
+- Fix `header.from` being the display name instead of the sender for a malformed `From` field: `service@bank.example <evil@bad.example>` was reported as sent by `service@bank.example`, mail clients show `evil@bad.example`. It is now the last `<address>` of the first mailbox, as in Thunderbird, also with an unterminated quote, an unclosed bracket, text after the address, an encoded address, nested comments, a group, or a field too long to be parsed.
+- Fix addresses in malformed address fields being cut at a byte which cannot be decoded (`evil@b` for `evil@b\xe0d.example`) or missing if they are not ASCII, and the address in brackets missing in a group (`g: a@b.example <c@d.example>;`).
+- Fix `header.header` holding only the first address of a `From` field the stdlib address parser fails on, or no `from` at all if there was none: `From: "Name <a@example.com> <b@example.net>` (missing quote) was shown as `a@example.com`, so `b@example.net` was nowhere in the header of the result. The value is shown completely now, as it already was for the other fields.
+### Changes
+- The exceptions the stdlib raises for malformed header values are defined once (`constants.STDLIB_HEADER_ERRORS`) and handled in one way, instead of by a different list and fallback in each place. In fields the stdlib fails on, encoded words are decoded and 8-bit bytes are read as UTF-8 or shown as U+FFFD, as in other fields. On 3 182 real mails the result differs for 12, only in `from`, `from_addresses` and `defect` of the header.
+- Remove the unused `regexes.email_regex_rfc2047` and `headers.compat32_values()`.
+### Tests
+- Regression tests for all of the above, a property test for addresses in front of the sender and scaling tests for long `From` fields.
+
 ## [v4.7.3]
 ### Fixes
 - Fix a date with a day, hour, minute or second of 2^31 or more (`Sun, 01 Jun 2025 99999999999:00:00 +0000`) in the Date field of the message or of a text part, or in a Received line, aborting the parse with an `OverflowError` (all versions since v1.12.0 and most earlier ones; vulnerability report by Chris Purcell (L3Digital LLC), @chrisdpurcell, thanks): datetime raises it instead of a `ValueError` for numbers which do not fit a C int. Such a date is now invalid, like any other with a part out of range: the default date in `date`, no date in a Received line.

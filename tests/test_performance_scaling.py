@@ -249,6 +249,12 @@ SHAPES: dict[str, Shape] = {
     'header-value-address-group': Shape(
         lambda n: _message(headers=['To: team: ' + ',\r\n '.join(f'u{i}@d.test' for i in range(n)) + ';']), (20_000, 40_000, 80_000), 'addresses'
     ),
+    # a From field which is searched for the sender by regex (above MAX_PARSED_HEADER_SIZE at every size): mailboxes, unclosed brackets
+    # and comments, escaped quotes
+    'header-value-sender-mailboxes': Shape(
+        lambda n: _message().replace(b'From: ', b'From: ' + b'a@b.test <c@d.test> ' * n), (8_000, 16_000, 32_000), 'mailboxes'
+    ),
+    'header-value-sender-unclosed': Shape(lambda n: _message().replace(b'From: ', b'From: ' + b'<"\\"(' * n), (20_000, 40_000, 80_000), 'tokens'),
     # many MIME parameters: the stdlib parses them on every get_param() / get_boundary(), quadratic in their number (above
     # the parameter text bound of the parser at every size, so always cut)
     'header-value-content-type-parameters': Shape(

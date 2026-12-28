@@ -2,25 +2,32 @@
 
 import collections.abc
 import contextlib
+import email.errors
 import email.header
 import email.headerregistry
 import email.message
 import email.policy
 import email.utils
 import logging
-import typing
 
 import regex
 
+import eml_parser.constants
 import eml_parser.decode
 import eml_parser.regexes
 
 logger = logging.getLogger(__name__)
 
 # Bounds for the stdlib address parser, see `_is_cheap_for_address_parser()`: a group of 32 KiB takes at most about 0.2 s,
-# 500 nested groups stay below the default recursion limit of 1 000.
+# 500 nested groups or comments stay below the default recursion limit of 1 000.
 _MAX_ADDRESS_PARSER_GROUP_TEXT = 32 * 1024
-_MAX_ADDRESS_PARSER_COLONS = 500
+_MAX_ADDRESS_PARSER_NESTING = 500
+
+# Text which looks like an address in a header field, in any script: a quoted or plain local part, "@" and a domain.
+_ADDRESS_CANDIDATE_REGEX = regex.compile(r"""(?:"[^"@]*+"|(?<![^\s"<>(),:;\\@])[^\s"<>(),:;\\@]++)@[^\s"<>(),:;\\@]++""")
+# The tokens of a mailbox: a quoted string (an unterminated quote is ignored), an escaped character, the text after "<", a special
+# and other text.
+_MAILBOX_TOKEN_REGEX = regex.compile(r"""(?<!\\)"(?:[^"\\]++|\\.)*+"|\\.|<[^<>]*+|[(),:;]|[^"\\<>(),:;]++""", regex.DOTALL)
 
 
 class _RawPolicy(email.policy.Compat32):
@@ -73,25 +80,33 @@ def header_items(msg: email.message.Message) -> collections.abc.Sequence[tuple[s
     """
     try:
         return msg.items()
-    except (AttributeError, IndexError, TypeError, ValueError):
+    except eml_parser.constants.STDLIB_HEADER_ERRORS:
         logger.warning('Error parsing the header fields of a MIME part, falling back to the compat32 policy.')
 
     with using_policy(msg, email.policy.compat32):
         return msg.items()
 
 
-def compat32_values(msg: email.message.Message, name: str) -> list[str | email.header.Header]:
-    """Return the non-empty values of a header field parsed with the lenient compat32 policy, for values the default policy fails on.
+def _raw_texts(msg: email.message.Message, name: str) -> list[str]:
+    """The non-empty raw values of a header field as text: 8-bit bytes are UTF-8 (RFC 6532) or U+FFFD, encoded words are not decoded."""
+    return [
+        eml_parser.decode.encode_stored_text(value).decode('utf-8', 'replace')
+        for field_name, value in raw_items(msg)
+        if value and field_name.lower() == name.lower()
+    ]
 
-    Args:
-        msg (email.message.Message): An e-mail message object.
-        name (str): The name of the header field.
 
-    Returns:
-        list: The values, as `email.header.Header` objects if they contain 8-bit bytes.
+def _find_addresses(text: str, email_regex: regex.Pattern[str]) -> list[str]:
+    """Find the e-mail addresses in the text of a header field, in order of appearance.
+
+    An address *email_regex* does not know (a non-ASCII or quoted one) or of which it matches a fragment only (up to a character which
+    could not be decoded) is returned as it is written, like the stdlib address parser does.
     """
-    with using_policy(msg, email.policy.compat32):
-        return [value for value in msg.get_all(name, []) if value != '']
+    found: list[str] = []
+    for candidate in _ADDRESS_CANDIDATE_REGEX.findall(text):
+        found.extend(('\ufffd' not in candidate and email_regex.findall(candidate)) or [candidate])
+
+    return found
 
 
 def regex_addresses(msg: email.message.Message, name: str, email_regex: regex.Pattern[str]) -> list[str]:
@@ -105,14 +120,7 @@ def regex_addresses(msg: email.message.Message, name: str, email_regex: regex.Pa
     Returns:
         list: The addresses, unique per value, in order of appearance.
     """
-    addresses: list[str] = []
-
-    for value in compat32_values(msg, name):
-        # compat32 returns values with 8-bit bytes as Header objects, the regex needs their decoded text
-        text = eml_parser.decode.rfc2047_decode(value) if isinstance(value, email.header.Header) else value
-        addresses.extend(dict.fromkeys(email_regex.findall(text)))
-
-    return addresses
+    return [address for text in _raw_texts(msg, name) for address in dict.fromkeys(_find_addresses(text, email_regex))]
 
 
 def _is_cheap_for_address_parser(text: str) -> bool:
@@ -120,9 +128,12 @@ def _is_cheap_for_address_parser(text: str) -> bool:
 
     It is linear for lists of addresses, but quadratic in the number of members of a group (`team: a, b, ...;`, members
     need no commas) and recursive for each nested group, so a long group takes minutes and deep nesting raises
-    RecursionError. A text without a colon has no group; otherwise its length bounds the members and its colons the nesting.
+    RecursionError, as do nested comments. A text without a colon has no group; otherwise its length bounds the members.
     """
-    return ':' not in text or (len(text) <= _MAX_ADDRESS_PARSER_GROUP_TEXT and text.count(':') <= _MAX_ADDRESS_PARSER_COLONS)
+    if max(text.count(':'), text.count('(')) > _MAX_ADDRESS_PARSER_NESTING:
+        return False
+
+    return ':' not in text or len(text) <= _MAX_ADDRESS_PARSER_GROUP_TEXT
 
 
 def _getaddresses(values: list[str], email_regex: regex.Pattern[str]) -> list[tuple[str, str]]:
@@ -139,30 +150,6 @@ def _getaddresses(values: list[str], email_regex: regex.Pattern[str]) -> list[tu
     pairs: list[tuple[str, str]] = []
     for value in values:
         pairs.extend(('', address) for address in email_regex.findall(value))
-
-    return pairs
-
-
-def _parse_address_value(name: str, value: str | email.header.Header, email_regex: regex.Pattern[str]) -> list[tuple[str, str]]:
-    """Return the (display name, address) pairs of one raw value of an address header field, with the header class of the stdlib.
-
-    The stdlib address/header parser can itself raise on certain malformed values (e.g. an unquoted display name ending in a bare
-    period, such as "Test.<test@example.com>"). The exception type has varied across Python versions, in that case the
-    addresses are extracted by regex.
-    """
-    text = eml_parser.decode.rfc2047_decode(value).replace('\n', '').replace('\r', '')
-    parsing_result: dict[str, typing.Any] = {}
-    header_class = typing.cast('email.headerregistry.AddressHeader', email.headerregistry.HeaderRegistry()[name])
-
-    try:
-        header_class.parse(text, parsing_result)
-    except (AttributeError, IndexError, ValueError):
-        logger.exception('Field value parsing error while parsing "%s", falling back to regex extraction!', text)
-        return [('', address) for address in email_regex.findall(text)]
-
-    pairs: list[tuple[str, str]] = []
-    for group in parsing_result['groups']:
-        pairs.extend((address.display_name, address.addr_spec) for address in group.addresses)
 
     return pairs
 
@@ -195,12 +182,8 @@ def addresses(msg: email.message.Message, name: str, email_regex: regex.Pattern[
     """
     try:
         pairs = _getaddresses(_address_values(msg, name), email_regex)
-    except (IndexError, AttributeError):
+    except eml_parser.constants.STDLIB_HEADER_ERRORS:
         pairs = email.utils.getaddresses(regex_addresses(msg, name, email_regex))
-    except ValueError:
-        pairs = []
-        for value in compat32_values(msg, name):
-            pairs.extend(_parse_address_value(name, value, email_regex))
 
     found = []
 
@@ -216,48 +199,89 @@ def addresses(msg: email.message.Message, name: str, email_regex: regex.Pattern[
     return found
 
 
+def _first_mailbox_address(text: str, email_regex: regex.Pattern[str]) -> str:
+    """The address a mail client shows as the sender for a *From* value the stdlib does not find it in, or an empty string.
+
+    It is the last `<address>` of the first mailbox with an address, or the address without brackets if there is none. The text in front
+    of it is the display name, whatever it looks like: `service@bank.example <evil@bad.example>` is sent by `evil@bad.example`.
+    Quoted strings, comments and the name of a group are no addresses, unless there is no other one.
+    """
+    comment_depth = 0
+    in_brackets = without_brackets = ''
+
+    for part in _MAILBOX_TOKEN_REGEX.findall(text):
+        if part == '(':
+            comment_depth += 1
+        elif part == ')':
+            comment_depth = max(comment_depth - 1, 0)
+        elif comment_depth or part[0] in '"\\':
+            continue
+        elif part == ':':
+            without_brackets = ''
+        elif part in ',;':
+            if in_brackets or without_brackets:
+                break
+        elif part[0] == '<':
+            # White space is allowed around the "@" (RFC 5322 4.4), and mail clients decode an encoded word in the brackets.
+            address = eml_parser.decode.rfc2047_decode(part)
+            found = _find_addresses('@'.join(side.strip() for side in address.split('@')), email_regex)
+            in_brackets = found[-1] if found else in_brackets
+        elif not without_brackets:
+            without_brackets = next(iter(_find_addresses(part, email_regex)), '')
+
+    return in_brackets or without_brackets or next(iter(_find_addresses(text, email_regex)), '')
+
+
 def sender(msg: email.message.Message, email_regex: regex.Pattern[str]) -> str | None:
-    """Extract the address of the sender from the *From* header field, working around values the stdlib fails to parse.
+    """Extract the address of the sender from the *From* header field, as mail clients show it.
+
+    A defect is added to the message if the field is malformed or repeated: mail clients may then disagree about the sender.
 
     Args:
-        msg (email.message.Message): The message, its *From* field is replaced if it cannot be parsed.
+        msg (email.message.Message): The message.
         email_regex (regex.Pattern[str]): Pattern used to extract e-mail addresses.
 
     Returns:
-        str: The lower-cased address (or the raw value if it contains none), or None if the field is missing or empty.
+        str: The lower-cased address (or the text of a valid field if it contains none), or None if the field is missing, empty or
+            malformed without an address.
     """
-    try:
-        field = str(msg.get('from', '')).lower()
-    except (IndexError, AttributeError):
-        # We have hit current open issue #27257
-        # https://bugs.python.org/issue27257
-        # The field is replaced by the first address found in it, or emptied, as a workaround.
-        logger.exception('We hit bug 27257!')
-
-        found = regex_addresses(msg, 'from', email_regex)
-        first_address = found[0] if found else ''
-
-        del msg['from']
-        msg.add_header('from', first_address)
-        field = first_address.lower()
-    except ValueError:
-        field = eml_parser.decode.rfc2047_decode(compat32_values(msg, 'from')[0]).lower()
-
-    if field == '':
+    texts = _raw_texts(msg, 'from')
+    if not texts:
         return None
 
-    # Values the stdlib address parser cannot handle in reasonable time are searched by regex only.
-    if _is_cheap_for_address_parser(field):
-        address = email.utils.parseaddr(field)
+    if len(texts) > 1:
+        msg.defects.append(email.errors.InvalidHeaderDefect('The message has more than one From field.'))
 
-        if address != ('', ''):
-            return address[1]
+    try:
+        value = msg.get('from', '')
+    except eml_parser.constants.STDLIB_HEADER_ERRORS:
+        # e.g. https://bugs.python.org/issue27257
+        value = None
 
-    if m := email_regex.search(field):
-        return m.group(1)
+    # A policy with a header factory returns a plain string for a value it did not parse.
+    if isinstance(value, email.headerregistry.BaseHeader) or (value is not None and not hasattr(msg.policy, 'header_factory')):
+        field = str(value).lower()
+        if _is_cheap_for_address_parser(field):
+            # The stdlib finds no address if there are several mailboxes or a group.
+            return email.utils.parseaddr(field)[1] or _first_mailbox_address(field, email_regex) or field or None
 
-    logger.warning('FROM header parsing failed.')
-    return field
+    logger.warning('Field "from" is malformed, its sender is extracted by regex.')
+    msg.defects.append(email.errors.InvalidHeaderDefect('The From field is malformed.'))
+    return next(filter(None, (_first_mailbox_address(text, email_regex).lower() for text in texts)), None)
+
+
+def sender_addresses(msg: email.message.Message, email_regex: regex.Pattern[str]) -> list[str]:
+    """All different e-mail addresses a reader may see in the *From* header fields, also those in display names and comments.
+
+    Args:
+        msg (email.message.Message): The message.
+        email_regex (regex.Pattern[str]): Pattern used to extract e-mail addresses.
+
+    Returns:
+        list: The lower-cased addresses, in order of appearance.
+    """
+    texts = map(eml_parser.decode.rfc2047_decode, _raw_texts(msg, 'from'))
+    return list(dict.fromkeys(address.lower() for text in texts for address in _find_addresses(text, email_regex)))
 
 
 def _decoded_values(msg: email.message.Message, name: str, raw_fields: list[tuple[str, str]]) -> list[str]:
@@ -269,22 +293,12 @@ def _decoded_values(msg: email.message.Message, name: str, raw_fields: list[tupl
             value = msg.policy.header_fetch_parse(raw_name, raw_value)
             if value:
                 decoded_values.append(value)
-    except (IndexError, AttributeError, TypeError):
-        # We have hit a field value parsing error.
-        # Try to work around this by using a relaxed policy, if possible.
-        # Parsing might not give meaningful results in this case!
-        logger.error('Field value parsing error, trying to work around this!')
-        # compat32 returns values with 8-bit bytes as Header objects, which are no JSON values
-        return [str(value) for value in compat32_values(msg, name)]
-    except ValueError:
-        # extract values using a relaxed policy, after the ones decoded so far
-        for compat32_value in compat32_values(msg, name):
-            text = str(compat32_value)
-            # check if this is a RFC2047 encoded field
-            if eml_parser.regexes.email_regex_rfc2047.search(text):
-                decoded_values.append(eml_parser.decode.rfc2047_decode(text))
-            else:
-                logger.error('Field value parsing error, trying to work around this! - %s', text)
+    except eml_parser.constants.STDLIB_HEADER_ERRORS:
+        # The values are shown as they are, with their encoded words decoded. 8-bit bytes are UTF-8 (RFC 6532) or U+FFFD, as in the
+        # fields the stdlib parses: a guessed charset would show characters which are not in the message.
+        logger.error('Field "%s" cannot be parsed, its raw value is used.', name)
+        raw_texts = (eml_parser.decode.encode_stored_text(value).decode('utf-8', 'replace') for _, value in raw_fields)
+        return [eml_parser.decode.rfc2047_decode(text) for text in raw_texts if text]
 
     return decoded_values
 

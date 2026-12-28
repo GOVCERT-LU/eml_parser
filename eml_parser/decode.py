@@ -55,6 +55,7 @@ default_date = '1970-01-01T00:00:00+00:00'
 DEFAULT_DATE = dt.datetime.fromisoformat(default_date)
 _DATEUTIL_DEFAULT = dt.datetime(1970, 1, 1)  # noqa: DTZ001
 _LONE_SURROGATE_REGEX = regex.compile('[\ud800-\udfff]')
+_NO_BYTE_SURROGATE_REGEX = regex.compile(r'[\ud800-\udc7f\udd00-\udfff]')
 
 # The charset detection is slow, bodies larger than this are decoded with the declared charset only, even if that is wrong.
 MAX_CHARSET_DETECTION_SIZE = 256 * 1024
@@ -119,6 +120,14 @@ def decode_body(data: bytes, charset: str | None) -> str:
     return _LONE_SURROGATE_REGEX.sub(' ', text.replace('\ufffd', ' '))
 
 
+def encode_stored_text(text: str) -> bytes:
+    """Encode text of a message as the stdlib parser stores it, i.e. with 8-bit bytes as the surrogates U+DC80 to U+DCFF.
+
+    Other lone surrogates (e.g. of UTF-7 text) stand for no byte and cannot be encoded, they are replaced with U+FFFD.
+    """
+    return _NO_BYTE_SURROGATE_REGEX.sub('\ufffd', text).encode('utf-8', 'surrogateescape')
+
+
 def _redetect_if_damaged(data: bytes, text: str) -> str:
     """Return the detected decoding of data instead of text, if text lost bytes (U+FFFD) because the declared charset is wrong.
 
@@ -156,7 +165,7 @@ def decode_string(string: bytes, encoding: str | None = None) -> str:
     if encoding is not None:
         try:
             return string.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
+        except (LookupError, ValueError):
             logger.debug('Unable to decode with the provided encoding hint "%s"', encoding, exc_info=True)
 
     best_match = charset_normalizer.from_bytes(string).best()
@@ -193,8 +202,11 @@ def _numeric_reference(match: regex.Match[str], context: ReferenceContext) -> tu
     """The character a numeric reference stands for and its end, or None if it is left as it is."""
     if context is ReferenceContext.PLAIN_TEXT and not match.group(0).endswith(';'):
         return None
+    base, digits = ('x', match.group(1)[2:]) if match.group(1)[1] in 'xX' else ('', match.group(1)[1:])
+    # Any number of more than 8 significant digits is beyond U+10FFFF, and int() refuses decimal numbers of more than 4 300 digits.
+    significant_digits = digits.rstrip(';').lstrip('0')[:8] or '0'
     # The stdlib applies the HTML rules for invalid code points (NUL, surrogates, C1 controls, beyond U+10FFFF).
-    return html.unescape(match.group(0)), match.end()
+    return html.unescape(f'&#{base}{significant_digits};'), match.end()
 
 
 def _named_reference(text: str, match: regex.Match[str], context: ReferenceContext) -> tuple[str, int] | None:
@@ -517,8 +529,8 @@ def _decode_rfc2047_fragment(fragment: str | bytes, charset: str | None) -> str:
 
     try:
         return fragment.decode(charset, errors='replace')
-    except LookupError:
-        # Unknown charset name, e.g. "=?foo-bar?q?x?=". Never fail on attacker controlled input.
+    except (LookupError, ValueError):
+        # Unknown charset name, e.g. "=?foo-bar?q?x?=", or one which cannot replace errors (idna). Never fail on attacker controlled input.
         logger.debug('Unknown charset "%s" in RFC2047 encoded word, trying to detect the encoding', charset, exc_info=True)
         return decode_string(fragment)
 

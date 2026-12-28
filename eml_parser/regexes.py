@@ -32,10 +32,6 @@ email_force_tld_regex = re.compile(rf"""{_EMAIL_START}(?:\.[a-zA-Z0-9-]++)++{_EM
 email_regex = email_no_force_tld_regex
 
 
-# regex for detecting RFC2047 encodings - used from https://dmorgan.info/posts/encoded-word-syntax/
-# Only used to find out whether a value contains an encoded word. The parts must not contain "?" (or white space), otherwise the pattern is quadratic or worse for a value like "=?=?=?=?...".
-email_regex_rfc2047 = re.compile(r"""=\?[^\s?]+\?[BbQq]\?[^\s?]+\?=""")
-
 # A host name in a received line, shared with `routing._HOST` (see there): possessively matched labels of word characters and hyphens,
 # and a last label of letters or punycode.
 RECEIVED_HOST_LABELS = r"""(?:\w[\w\-]*\.(?=\w))++"""

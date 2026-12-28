@@ -1,7 +1,6 @@
 """Tests for `eml_parser.regexes`."""
 
 import pathlib
-import time
 
 import eml_parser.regexes
 import tests.table
@@ -93,29 +92,6 @@ class TestIpv6Prefilter:
 
     def test_finds_addresses(self) -> None:
         assert eml_parser.regexes.findall_ipv6('from [IPv6:2001:db8::1] by mx') == ['2001:db8::1']
-
-
-class TestRfc2047Regex:
-    ENCODED_WORDS_CASES = ['=?utf-8?B?SGVsbG8=?=', '=?iso-8859-1?q?caf=E9?=', 'prefix =?UTF-8?Q?x?= suffix']
-
-    def test_encoded_words(self) -> None:
-        def check(value: str) -> None:
-            assert eml_parser.regexes.email_regex_rfc2047.search(value)
-
-        tests.table.assert_all_cases(check, self.ENCODED_WORDS_CASES)
-
-    NO_ENCODED_WORDS_CASES = ['plain', '=?utf-8?x?abc?=', '=?utf-8?|?abc?=', '=?utf-8?B?', 'a ?= b']
-
-    def test_no_encoded_words(self) -> None:
-        def check(value: str) -> None:
-            assert eml_parser.regexes.email_regex_rfc2047.search(value) is None
-
-        tests.table.assert_all_cases(check, self.NO_ENCODED_WORDS_CASES)
-
-    def test_linear_on_hostile_input(self) -> None:
-        start = time.perf_counter()
-        eml_parser.regexes.email_regex_rfc2047.search('=?' * 100_000)
-        assert time.perf_counter() - start < 1
 
 
 # Attribute URLs which are no URL of an HTML tag attribute.

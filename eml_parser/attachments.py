@@ -2,7 +2,6 @@
 
 import base64
 import collections.abc
-import email.errors
 import email.message
 import email.policy
 import hashlib
@@ -11,20 +10,27 @@ import pathlib
 import typing
 
 import eml_parser.anomalies
+import eml_parser.constants
 import eml_parser.decode
 import eml_parser.headers
 import eml_parser.mime
 
 logger = logging.getLogger(__name__)
 
-# The policies `_serialize()` writes attached messages with. Python 3.11.10, 3.12.5 and 3.13 refuse to write a header field whose
-# folded value contains a line break (gh-121650), which compat32 gives for a malformed field with e.g. a form feed (and so does the
-# default policy on Python 3.11). The written message is only hashed and returned as attachment data, so the fallback writes the
-# fields as folded, like older versions do.
 _SERIALIZE_POLICY = email.policy.default.clone(max_line_length=0)
-_SERIALIZE_FALLBACK_POLICY = email.policy.compat32.clone(max_line_length=0)
-if hasattr(_SERIALIZE_FALLBACK_POLICY, 'verify_generated_headers'):
-    _SERIALIZE_FALLBACK_POLICY = _SERIALIZE_FALLBACK_POLICY.clone(verify_generated_headers=False)
+
+
+class VerbatimPolicy(email.policy.Compat32):
+    """Writes the header fields as they are stored, without parsing or checking them, see `_serialize()`."""
+
+    verify_generated_headers = False  # Python 3.11.10, 3.12.5 and later refuse to write a value which contains a line break (gh-121650)
+
+    def fold_binary(self, name: str, value: str) -> bytes:
+        """Return the header field as it is stored, 8-bit bytes included."""
+        return eml_parser.decode.encode_stored_text(f'{name}: {value}{self.linesep}')
+
+
+_VERBATIM_POLICY = VerbatimPolicy()
 
 try:
     import magic
@@ -120,20 +126,17 @@ def _lacks_boundary(part: email.message.Message) -> bool:
 
 
 def _serialize(message: email.message.Message) -> bytes:
-    """Serialize a message, with the lenient compat32 policy if the default policy fails on a header field.
+    """Serialize a message, with its header fields as they are if the stdlib fails to refold one of them.
 
     The text of the message is ASCII with 8-bit bytes surrogate escaped, as the parser stores it (repaired multipart parts are
     parsed from their bytes as well, see `mime.repair_multipart()`), which the bytes generator writes as it is.
     """
     try:
         return message.as_bytes(policy=_SERIALIZE_POLICY)
-    except (AttributeError, IndexError, UnicodeEncodeError, email.errors.MessageError):
-        # The stdlib header parsers fail while refolding some malformed header fields (AttributeError, IndexError), and so does
-        # encoding a refolded value with an 8-bit byte as UTF-8 (UnicodeEncodeError) and writing a refolded value with a line
-        # break (HeaderWriteError, a MessageError which only exists since Python 3.11.10). compat32 writes the fields as they are.
-        logger.debug('The message in a "message/rfc822" part cannot be serialized with the default policy, using compat32.')
+    except eml_parser.constants.STDLIB_HEADER_ERRORS:
+        logger.debug('The message in a "message/rfc822" part cannot be serialized with the default policy, writing its header fields as they are.')
 
-    return message.as_bytes(policy=_SERIALIZE_FALLBACK_POLICY)
+    return message.as_bytes(policy=_VERBATIM_POLICY)
 
 
 def attachment_parts(msg: email.message.Message, recursion_limit: int) -> collections.abc.Iterator[email.message.Message]:

@@ -96,6 +96,7 @@ Fields are only present when there is something to report (for example `authenti
 | Where | Field | Content |
 | --- | --- | --- |
 | `header` | `from`, `to`, `cc`, `subject`, `date` | Decoded addresses and subject, `date` as an ISO 8601 string |
+| | `from_addresses` | All addresses in the `From` fields, also those in display names and comments; only present if they are not just the sender in `from` |
 | | `received` | The hops of the mail route: `from`, `by`, `with`, `for`, `date`, plus the raw line in `src` |
 | | `received_domain`, `received_ip`, `received_foremail` | Domains, IPs and recipients found along the route |
 | | `authentication` | SPF, DKIM, DMARC, ARC, ... results, e.g. `{"spf": ["pass"]}` |

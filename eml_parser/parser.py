@@ -250,13 +250,19 @@ class EmlParser:
         """Build the header of the result from the subject to the received lines: defects, sender, recipients, date and path of the message."""
         headers_struc: dict[str, typing.Any] = {'subject': eml_parser.decode.decode_field(self.msg.get('subject', ''))}
 
+        # The sender adds a defect if the field is malformed.
+        sender = eml_parser.headers.sender(self.msg, self.email_regex)
+
         # If parsing had problems, report it.
         if defects := eml_parser.headers.defects(self.msg):
             headers_struc['defect'] = defects
 
-        sender = eml_parser.headers.sender(self.msg, self.email_regex)
         if sender is not None:
             headers_struc['from'] = sender
+
+        sender_addresses = eml_parser.headers.sender_addresses(self.msg, self.email_regex)
+        if sender_addresses not in ([], [sender]):
+            headers_struc['from_addresses'] = sender_addresses
 
         headers_struc['to'] = eml_parser.headers.addresses(self.msg, 'to', self.email_regex, self.email_force_tld)
         for key, field_name in (('cc', 'cc'), ('delivered_to', 'delivered-to')):
