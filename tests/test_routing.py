@@ -74,7 +74,7 @@ class TestRouting:
             ),
         }
 
-        for _test_number, test in test_input.items():
+        for test in test_input.values():
             test_output = eml_parser.routing.parserouting(test[0])
 
             # get all keys from the test case
@@ -510,7 +510,7 @@ def test_received_lists_are_independent_of_hash_seed() -> None:
 
 
 class TestPathologicalHeaders:
-    @pytest.mark.parametrize('header,count', [('cc', 500), ('From', 500), ('resent-sender', 500), ('Sender', 500)])
+    @pytest.mark.parametrize(('header', 'count'), [('cc', 500), ('From', 500), ('resent-sender', 500), ('Sender', 500)])
     def test_many_open_parentheses(self, header: str, count: int) -> None:
         parens = b'(' * count
         sample = header.encode() + b': ' + parens + b', c@c' + b', Foo Bar <d@d> ' + parens

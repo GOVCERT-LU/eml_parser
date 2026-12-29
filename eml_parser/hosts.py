@@ -19,7 +19,7 @@ IPAddress: typing.TypeAlias = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
 @functools.cache
-def get_public_suffix_list(accept_unknown: bool) -> publicsuffixlist.PublicSuffixList:
+def get_public_suffix_list(*, accept_unknown: bool) -> publicsuffixlist.PublicSuffixList:
     """Return the public suffix list; it is parsed once per setting and shared, as parsing it takes about 40 ms and it is read-only afterwards.
 
     Args:
@@ -123,7 +123,7 @@ def ascii_host(host: str) -> str | None:
     `xn--fa-hia.de`). Unlike the `idna` codecs, symbols such as emoji are accepted, as browsers do (`💩.la` is `xn--ls8h.la`).
 
     Args:
-        host (str): The host name of an URL.
+        host: The host name of an URL.
 
     Returns:
         str: The host name in ASCII, or None if a browser rejects it (a disallowed or forbidden code point, a misplaced joiner,
@@ -147,15 +147,20 @@ def ascii_host(host: str) -> str | None:
 
         host = '.'.join(labels)
 
-    return None if eml_parser.regexes.forbidden_domain_char_regex.search(host) else host
+    return host if eml_parser.regexes.forbidden_domain_char_regex.search(host) is None else None
 
 
 @dataclasses.dataclass(frozen=True)
 class IpWhitelist:
-    """The IP addresses of `pconf['whiteip']`, which are not reported as indicators."""
+    """The IP addresses of `pconf['whiteip']`, which are not reported as indicators.
 
-    entries: collections.abc.Collection[str]  # as configured, compared as given
-    addresses: frozenset[IPAddress]  # the entries which are IP addresses, see `normalized_ip()`
+    Attributes:
+        entries: The entries as configured, compared as given.
+        addresses: The entries which are IP addresses, see `normalized_ip()`.
+    """
+
+    entries: collections.abc.Collection[str]
+    addresses: frozenset[IPAddress]
 
     @classmethod
     def from_entries(cls, entries: collections.abc.Collection[str]) -> 'IpWhitelist':
@@ -177,7 +182,14 @@ class IpWhitelist:
         return cls(entries, frozenset(addresses))
 
     def __contains__(self, ip: object) -> bool:
-        """Check whether an IP address is whitelisted, in any notation (see `normalized_ip()`)."""
+        """Check whether an IP address is whitelisted, in any notation (see `normalized_ip()`).
+
+        Args:
+            ip: The IP address.
+
+        Returns:
+            bool: Whether it is whitelisted.
+        """
         # Entries are also compared as given, as before addresses were parsed.
         if ip in self.entries:
             return True
@@ -189,15 +201,15 @@ class IpWhitelist:
 class HostValidator:
     """Decides whether a host is a valid domain or IP address, with the settings of an `EmlParser`."""
 
-    def __init__(self, domain_force_tld: bool, ip_force_routable: bool) -> None:
+    def __init__(self, *, domain_force_tld: bool, ip_force_routable: bool) -> None:
         """Constructor.
 
         Args:
-            domain_force_tld (bool): Require a known top level domain.
-            ip_force_routable (bool): Require a globally routable IP address.
+            domain_force_tld: Require a known top level domain.
+            ip_force_routable: Require a globally routable IP address.
         """
         self._ip_force_routable = ip_force_routable
-        self._psl = get_public_suffix_list(not domain_force_tld)
+        self._psl = get_public_suffix_list(accept_unknown=not domain_force_tld)
         # A file extension which is a TLD (or becomes one) is a domain and not a file name, so the public suffix list decides.
         self._file_extensions = frozenset(
             ext for ext in eml_parser.constants.FILE_EXTENSIONS if self._psl.publicsuffix(f'x.{ext}', accept_unknown=False) is None
@@ -206,14 +218,21 @@ class HostValidator:
         self._cached_valid_domain_or_ip = functools.lru_cache(maxsize=32768)(self._valid_domain_or_ip)
 
     def is_file_name(self, domain: str) -> bool:
-        """Check whether a domain-like string is rather a file name, e.g. *invoice.pdf*."""
+        """Check whether a domain-like string is rather a file name, e.g. *invoice.pdf*.
+
+        Args:
+            domain: The string to check.
+
+        Returns:
+            bool: Whether it is a file name.
+        """
         return domain.rpartition('.')[2].lower() in self._file_extensions
 
     def valid_domain_or_ip(self, data: str) -> str | None:
         """Determine whether the host of an IP address, e-mail address or domain is valid.
 
         Args:
-            data (str): The IP address, e-mail address or domain.
+            data: The IP address, e-mail address or domain.
 
         Returns:
             str: The IP address or the host, or None if it is not valid.
@@ -221,7 +240,14 @@ class HostValidator:
         return self._cached_valid_domain_or_ip(data)
 
     def _valid_domain_or_ip(self, data: str) -> str | None:
-        """Uncached implementation of `valid_domain_or_ip()`."""
+        """Uncached implementation of `valid_domain_or_ip()`.
+
+        Args:
+            data: The string to check.
+
+        Returns:
+            str: The domain or IP address, or None.
+        """
         host = data.rpartition('@')[-1].strip(' \r\n\t[]')
 
         try:
@@ -231,7 +257,7 @@ class HostValidator:
             if host.rstrip('.').rpartition('.')[2].isdecimal():
                 return None
 
-            return host if self._psl.publicsuffix(host) else None
+            return None if self._psl.publicsuffix(host) is None else host
 
         # Not a precise filter for IPv4/IPv6 addresses. Can be enhanced with pconf whiteip ranges
         if self._ip_force_routable and not (valid_ip.is_global and not valid_ip.is_reserved):
@@ -243,12 +269,12 @@ class HostValidator:
         """Resolve a host which is an IPv4 address in a notation browsers accept, e.g. `3232235777`, `0xC0A80101`, `0300.0250.0.1` or `127.1`.
 
         Args:
-            host (str): The host name of an URL.
+            host: The host name of an URL.
 
         Returns:
             str: The address in dotted decimal notation (if it passes the IP validation) or None.
         """
-        if not eml_parser.regexes.ipv4_obfuscated_regex.fullmatch(host):
+        if eml_parser.regexes.ipv4_obfuscated_regex.fullmatch(host) is None:
             return None
 
         try:

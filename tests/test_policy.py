@@ -85,7 +85,7 @@ class TestHeaderCache:
         inner_mail = MAIL.replace(b'Subject: Test', b'Subject: Inner')
         seen: dict[str, typing.Any] = {}
 
-        def nested_hook(part: eml_parser.parser.PartData) -> None:
+        def nested_hook(_part: eml_parser.parser.PartData) -> None:
             outer = _parsed_header_cache()
             seen['outer_cached'] = bool(outer)
             seen['outer_keys'] = set(outer or {})

@@ -191,7 +191,7 @@ def test_without_magic_no_mime_type_is_reported(monkeypatch: pytest.MonkeyPatch)
 def test_undetermined_mime_type_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
     # Arrange
     monkeypatch.setattr(eml_parser.attachments, 'magic', types.SimpleNamespace())
-    monkeypatch.setattr(eml_parser.attachments, 'mime_type', lambda data: (None, None))
+    monkeypatch.setattr(eml_parser.attachments, 'mime_type', lambda _data: (None, None))
     part = email.message.Message()
     part['Content-Type'] = 'application/pdf'
     part.set_payload('data')
@@ -202,6 +202,24 @@ def test_undetermined_mime_type_is_left_out(monkeypatch: pytest.MonkeyPatch) -> 
     # Assert
     assert 'mime_type' not in attachment
     assert attachment['filename'] == 'part-000'
+
+
+@pytest.mark.parametrize('error', [AttributeError("'NoneType' object has no attribute 'split'"), ValueError('no mime type')])
+def test_attachment_is_listed_without_a_type_if_libmagic_fails(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    # Arrange
+    def detect_from_content(_data: bytes) -> None:
+        raise error
+
+    monkeypatch.setattr(eml_parser.attachments, 'magic', types.SimpleNamespace(detect_from_content=detect_from_content))
+    raw = b'From: a@b.example\nContent-Type: application/pdf; name=a.pdf\n\nx\n'
+
+    # Act
+    attachment = eml_parser.parser.EmlParser().decode_email_bytes(raw)['attachment'][0]
+
+    # Assert
+    assert attachment['filename'] == 'a.pdf'
+    assert 'mime_type' not in attachment
+    assert 'mime_type_short' not in attachment
 
 
 def test_only_the_first_of_several_attached_messages_is_serialized() -> None:
@@ -221,7 +239,7 @@ def test_only_the_first_of_several_attached_messages_is_serialized() -> None:
 
 def test_invalid_attachment_data_drops_the_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
     # Arrange: the stdlib raised these for invalid base64 or RFC 2231 data in older Python versions
-    def describe(part: email.message.Message, number: int, include_data: bool) -> tuple[dict, bytes]:
+    def describe(*_args: object, **_kwargs: object) -> tuple[dict, bytes]:
         raise binascii.Error('forced for test')
 
     monkeypatch.setattr(eml_parser.attachments, 'describe', describe)

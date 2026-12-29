@@ -47,13 +47,21 @@ repos:
         language: unsupported
         types: [ python ]
 
-      - id: mypy
-        name: run mypy
-        entry: uv run mypy
+      - id: ty
+        name: run ty
+        entry: uv run ty check
         require_serial: true
-        language: python
+        language: unsupported
         types: [ python ]
         pass_filenames: false
+
+      - id: pydoclint
+        name: run pydoclint
+        entry: uv run pydoclint --quiet
+        require_serial: true
+        language: unsupported
+        types: [ python ]
+        files: ^(eml_parser|scripts)/
 
       - id: sync-docs
         name: copy README and CHANGELOG to docs

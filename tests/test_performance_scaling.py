@@ -430,7 +430,7 @@ def _count_calls(shape: Shape, raw: bytes, budget: float = math.inf) -> tuple[in
     """Count the Python and C function calls made while parsing raw. Returns the count and whether the budget stopped the run."""
     calls = 0
 
-    def profiler(frame: typing.Any, event: str, arg: typing.Any) -> None:
+    def profiler(_frame: typing.Any, event: str, _arg: typing.Any) -> None:
         nonlocal calls
         if event in ('call', 'c_call'):
             calls += 1
@@ -455,7 +455,7 @@ def _cpu_time_limit(seconds: float) -> typing.Iterator[None]:
         yield
         return
 
-    def on_timer(signum: int, frame: typing.Any) -> None:
+    def on_timer(_signum: int, _frame: typing.Any) -> None:
         raise _BudgetExceeded
 
     previous = signal.signal(signal.SIGPROF, on_timer)
@@ -513,10 +513,12 @@ def test_parsing_cost_scales_linearly(name: str, monkeypatch: pytest.MonkeyPatch
             report.append(f'{sizes[i]:,} {shape.unit}: stopped after {calls:,} calls, exponent > {exponent:.2f}')
         else:
             report.append(f'{sizes[i]:,} {shape.unit}: {calls:,} calls, exponent {exponent:.2f}')
-        assert not stopped and exponent <= shape.max_call_exponent, (
+        message = (
             f'{name}: the number of function calls grows super-linearly with the number of {shape.unit} '
             f'(1.0 linear, 2.0 quadratic, limit {shape.max_call_exponent}):\n  ' + '\n  '.join(report)
         )
+        assert not stopped, message
+        assert exponent <= shape.max_call_exponent, message
         previous_calls = calls
 
     if not shape.check_cpu:
@@ -531,11 +533,13 @@ def test_parsing_cost_scales_linearly(name: str, monkeypatch: pytest.MonkeyPatch
     timing = [f'{sizes[0]:,} {shape.unit}: {small * 1000:,.0f} ms CPU', f'{sizes[-1]:,} {shape.unit}: {large * 1000:,.0f} ms CPU']
     if stopped:
         timing[-1] = f'{sizes[-1]:,} {shape.unit}: stopped after {large * 1000:,.0f} ms CPU'
-    assert not stopped and exponent <= MAX_CPU_EXPONENT, (
+    message = (
         f'{name}: the CPU time grows super-linearly with the number of {shape.unit} although the call count does not, '
         f'which points at C-level work such as a backtracking regular expression '
         f'(exponent {"> " if stopped else ""}{exponent:.2f}, 1.0 linear, 2.0 quadratic, limit {MAX_CPU_EXPONENT}):\n  ' + '\n  '.join(timing)
     )
+    assert not stopped, message
+    assert exponent <= MAX_CPU_EXPONENT, message
 
 
 @pytest.mark.slow
@@ -555,8 +559,10 @@ def test_regex_cost_scales_linearly(name: str) -> None:
         large, stopped = budget, True
     exponent = _exponent(large / small, size_ratio)
 
-    assert not stopped and exponent <= MAX_CPU_EXPONENT, (
+    message = (
         f'{name}: the CPU time grows super-linearly with the length of the token {unit!r}... '
         f'(exponent {"> " if stopped else ""}{exponent:.2f}, 1.0 linear, 2.0 quadratic, limit {MAX_CPU_EXPONENT}): '
         f'{REGEX_SIZES[0]:,} units {small * 1000:,.0f} ms, {REGEX_SIZES[-1]:,} units {"stopped after " if stopped else ""}{large * 1000:,.0f} ms CPU'
     )
+    assert not stopped, message
+    assert exponent <= MAX_CPU_EXPONENT, message

@@ -10,6 +10,7 @@ import pathlib
 import typing
 
 import eml_parser.anomalies
+import eml_parser.compat
 import eml_parser.constants
 import eml_parser.decode
 import eml_parser.headers
@@ -21,12 +22,25 @@ _SERIALIZE_POLICY = email.policy.default.clone(max_line_length=0)
 
 
 class VerbatimPolicy(email.policy.Compat32):
-    """Writes the header fields as they are stored, without parsing or checking them, see `_serialize()`."""
+    """Writes the header fields as they are stored, without parsing or checking them, see `_serialize()`.
+
+    Attributes:
+        verify_generated_headers: Whether the generator checks the header fields it writes (it does not).
+    """
 
     verify_generated_headers = False  # Python 3.11.10, 3.12.5 and later refuse to write a value which contains a line break (gh-121650)
 
+    @eml_parser.compat.override
     def fold_binary(self, name: str, value: str) -> bytes:
-        """Return the header field as it is stored, 8-bit bytes included."""
+        """Return the header field as it is stored, 8-bit bytes included.
+
+        Args:
+            name: The name of the header field.
+            value: Its stored value.
+
+        Returns:
+            bytes: The header field, with its line separator.
+        """
         return eml_parser.decode.encode_stored_text(f'{name}: {value}{self.linesep}')
 
 
@@ -52,7 +66,7 @@ def file_hashes(data: bytes) -> dict[str, str]:
     """Generate hashes of various types (``MD5``, ``SHA-1``, ``SHA-256``, ``SHA-512``) for the provided data.
 
     Args:
-        data (bytes): The data to calculate the hashes on.
+        data: The data to calculate the hashes on.
 
     Returns:
         dict: The hex encoded hash per hash type.
@@ -60,21 +74,28 @@ def file_hashes(data: bytes) -> dict[str, str]:
     return {hash_type: hashlib.new(hash_type, data).hexdigest() for hash_type in HASH_TYPES}
 
 
-def mime_type(data: bytes) -> tuple[str, str] | tuple[None, None]:
+def mime_type(data: bytes) -> tuple[str | None, str | None]:
     """Get mime-type information based on the provided bytes object.
 
     Args:
         data: Binary data.
 
     Returns:
-        tuple: Identified mime information and mime-type. If **magic** is not available, returns *None, None*.
+        tuple: Identified mime information and mime-type. If **magic** is not available or fails, returns *None, None*; the mime information is
+            also None if libmagic fails to describe the data.
             E.g. *"ELF 64-bit LSB shared object, x86-64, version 1 (SYSV)", "application/x-sharedlib"*
     """
     if magic is None:
         return None, None
 
-    detected = magic.detect_from_content(data)
-    return detected.name, detected.mime_type
+    try:
+        detected = magic.detect_from_content(data)
+    except (AttributeError, ValueError):
+        # file-magic splits the answer of libmagic, which is None if libmagic fails.
+        logger.warning('libmagic failed to determine the mime-type.', exc_info=True)
+        return None, None
+
+    return typing.cast('tuple[str | None, str]', (detected.name, detected.mime_type))
 
 
 def embedded_message_bytes(part: email.message.Message) -> bytes:
@@ -86,7 +107,7 @@ def embedded_message_bytes(part: email.message.Message) -> bytes:
     writes with, which is compat32 if the default policy fails, so a part needs one if either policy finds none.
 
     Args:
-        part (email.message.Message): The *message/rfc822* part, the boundaries of its parts are set.
+        part: The *message/rfc822* part, the boundaries of its parts are set.
 
     Returns:
         bytes: The attached message.
@@ -117,12 +138,19 @@ def embedded_message_bytes(part: email.message.Message) -> bytes:
 
 
 def _lacks_boundary(part: email.message.Message) -> bool:
-    """Whether a multipart part has no boundary, read with its own policy or with compat32, see `embedded_message_bytes()`."""
-    if not part.get_boundary():
+    """Whether a multipart part has no boundary, read with its own policy or with compat32, see `embedded_message_bytes()`.
+
+    Args:
+        part: The multipart part.
+
+    Returns:
+        bool: Whether it has no boundary.
+    """
+    if part.get_boundary('') == '':
         return True
 
     with eml_parser.headers.using_policy(part, email.policy.compat32):
-        return not part.get_boundary()
+        return part.get_boundary('') == ''
 
 
 def _serialize(message: email.message.Message) -> bytes:
@@ -130,6 +158,12 @@ def _serialize(message: email.message.Message) -> bytes:
 
     The text of the message is ASCII with 8-bit bytes surrogate escaped, as the parser stores it (repaired multipart parts are
     parsed from their bytes as well, see `mime.repair_multipart()`), which the bytes generator writes as it is.
+
+    Args:
+        message: The message.
+
+    Returns:
+        bytes: The message as it would be stored in a file.
     """
     try:
         return message.as_bytes(policy=_SERIALIZE_POLICY)
@@ -146,8 +180,8 @@ def attachment_parts(msg: email.message.Message, recursion_limit: int) -> collec
     message (*message/rfc822*) is an attachment, and its parts are walked as well.
 
     Args:
-        msg (email.message.Message): The message.
-        recursion_limit (int): Maximum nesting depth of the parts.
+        msg: The message.
+        recursion_limit: Maximum nesting depth of the parts.
 
     Yields:
         email.message.Message: The attachments, in the order of the message.
@@ -168,13 +202,13 @@ def attachment_parts(msg: email.message.Message, recursion_limit: int) -> collec
             yield part
 
 
-def describe(part: email.message.Message, number: int, include_data: bool) -> tuple[dict[str, typing.Any], bytes]:
+def describe(part: email.message.Message, number: int, *, include_data: bool) -> tuple[dict[str, typing.Any], bytes]:
     """Build the entry of an attachment in the parse result: file name, size, hashes, file type, anomalies and header fields.
 
     Args:
-        part (email.message.Message): The attachment, see `attachment_parts()`.
-        number (int): The number of the attachment in the message, names attachments without a file name.
-        include_data (bool): Include the content, base64 encoded.
+        part: The attachment, see `attachment_parts()`.
+        number: The number of the attachment in the message, names attachments without a file name.
+        include_data: Include the content, base64 encoded.
 
     Returns:
         tuple: The entry and the content of the attachment.

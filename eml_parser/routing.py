@@ -35,7 +35,7 @@ def cleanline(line: str) -> str:
     """Remove space and ; from start/end of line.
 
     Args:
-        line (str): Line to clean.
+        line: Line to clean.
 
     Returns:
         str: Cleaned string.
@@ -47,7 +47,7 @@ def get_domain_ip(line: str) -> list[str]:
     """Method returns all domains, IPv4 and IPv6 addresses found in a given string.
 
     Args:
-        line (str): String to search in.
+        line: String to search in.
 
     Returns:
         list: Unique list of strings with matches, in order of first appearance (domains, then IPv4, then IPv6 addresses).
@@ -106,7 +106,7 @@ def _parse_date(line: str, comments: list[tuple[int, int]], separators: list[int
 
     # A line wrapped in brackets ends with one
     date = _remove_comments(line, comments, separators[-1] + 1).removesuffix(']').rstrip()
-    if not _DATE.fullmatch(date) or not any(char.isdigit() for char in date):
+    if _DATE.fullmatch(date) is None or not any(char.isdigit() for char in date):
         return None
 
     parsed_date = eml_parser.decode.robust_string2date(date)
@@ -125,8 +125,8 @@ def parserouting(line: str, email_regex: regex.Pattern[str] = eml_parser.regexes
     of *with*, and is searched for hosts and addresses for *from*, *by* and *for*.
 
     Args:
-        line (str): Received line to be parsed.
-        email_regex (regex.Pattern[str], optional): Pattern used to extract e-mail addresses from the 'for' field.
+        line: Received line to be parsed.
+        email_regex: Pattern used to extract e-mail addresses from the 'for' field.
 
     Returns:
         dict: Returns a dict with the extracted information.
@@ -172,6 +172,9 @@ def _sections(tokens: list[tuple[str, int, int]]) -> tuple[dict[str, tuple[int, 
 
     The first occurrence of each keyword starts a section, later ones are part of the text. The last semicolon is the one in front of the date.
 
+    Args:
+        tokens: The structural tokens of the line.
+
     Returns:
         tuple: Start and end of the keyword of each section, and the positions of the semicolons; None if the line contains another
             received line.
@@ -194,6 +197,9 @@ def _structure(line: str) -> tuple[list[tuple[int, int]], list[tuple[str, int, i
     """Collect the comments and the structural tokens outside of comments of a received line.
 
     A closing parenthesis removes everything since its opening one; an unbalanced opening parenthesis does not start a comment.
+
+    Args:
+        line: The received line.
 
     Returns:
         tuple: Start and end of the comments, and kind, start and end of the tokens (keywords and semicolons).
@@ -219,7 +225,16 @@ def _structure(line: str) -> tuple[list[tuple[int, int]], list[tuple[str, int, i
 
 
 def _section_values(line: str, sections: dict[str, tuple[int, int]], separators: list[int]) -> dict[str, str]:
-    """The text of each section of a received line: from its keyword to the next one, the last one to the semicolon in front of the date."""
+    """The text of each section of a received line: from its keyword to the next one, the last one to the semicolon in front of the date.
+
+    Args:
+        line: The received line.
+        sections: Start and end of the keyword of each section.
+        separators: The positions of the semicolons.
+
+    Returns:
+        dict: The text by keyword.
+    """
     values = {}
     ordered = sorted((start, end, keyword) for keyword, (start, end) in sections.items())
 
@@ -237,7 +252,12 @@ def _section_values(line: str, sections: dict[str, tuple[int, int]], separators:
 
 
 def _split_for(out: dict[str, typing.Any], email_regex: regex.Pattern[str]) -> None:
-    """Replace the text of the *for* section by the addresses in it, a *from* in it (Google does that) belongs to the *from* section."""
+    """Replace the text of the *for* section by the addresses in it, a *from* in it (Google does that) belongs to the *from* section.
+
+    Args:
+        out: The sections of the line, changed in place.
+        email_regex: Pattern used to extract e-mail addresses.
+    """
     # include spaces in test, otherwise there will be an exception with domains containing "from" in itself
     if ' from ' in out['for']:
         before, _, after = out['for'].partition(' from ')

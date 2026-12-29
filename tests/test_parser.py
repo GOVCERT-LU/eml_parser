@@ -36,7 +36,7 @@ def deep_flatten_object(obj: typing.Any) -> dict:
     def sub(obj: typing.Any, res: list) -> typing.Iterator[tuple[str, typing.Any]]:
         if isinstance(obj, dict):
             for k, v in obj.items():
-                yield from sub(v, res + [k])
+                yield from sub(v, [*res, k])
         elif isinstance(obj, list):
             for v in obj:
                 yield from sub(v, res)
@@ -439,14 +439,14 @@ def test_hook_fires_without_raw_body_in_the_result() -> None:
 def test_hook_not_set_parses_unchanged() -> None:
     """Without a hook the output is exactly the pre-existing one."""
     plain = eml_parser.parser.EmlParser().decode_email_bytes(RAW_MAIL)
-    hooked = eml_parser.parser.EmlParser(part_hook=lambda part: None).decode_email_bytes(RAW_MAIL)
+    hooked = eml_parser.parser.EmlParser(part_hook=lambda _part: None).decode_email_bytes(RAW_MAIL)
     assert plain == hooked
 
 
 def test_hook_exception_propagates() -> None:
     """A failing scanner is not swallowed."""
 
-    def failing(part: eml_parser.parser.PartData) -> None:
+    def failing(_part: eml_parser.parser.PartData) -> None:
         raise RuntimeError('scan failed')
 
     with pytest.raises(RuntimeError, match='scan failed'):
@@ -490,7 +490,7 @@ def build_message(prefix: bytes, line_ending: bytes) -> bytes:
 
 class TestIgnoreBadStart:
     # every garbage prefix with both line endings
-    LEADING_GARBAGE_IS_SKIPPED_AND_STRUCTURE_IS_KEPT_CASES = list(
+    LEADING_GARBAGE_IS_SKIPPED_AND_STRUCTURE_IS_KEPT_CASES = tuple(
         itertools.product(
             [b'garbage line\nmore garbage\n', b'+OK message follows\r\n', b'\r\n\r\n', b'   leading whitespace line\n', b'Dear Bob, note: see below\n'],
             [b'\n', b'\r\n'],

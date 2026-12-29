@@ -41,7 +41,16 @@ _URL_TRAILING_PUNCTUATION = '.,;:!'
 
 @dataclasses.dataclass
 class BodyIndicators:
-    """The indicators found in a text part, in order of their first occurrence. The field names are the keys in the parse result."""
+    """The indicators found in a text part, in order of their first occurrence. The field names are the keys in the parse result.
+
+    Attributes:
+        uri: URLs with a scheme, except for `mailto:`.
+        uri_noscheme: URLs without a scheme (`www.example.com/a`, `//www.example.com/a`) and `mailto:` URLs.
+        unc: Remote file shares.
+        email: E-mail addresses.
+        domain: Domains.
+        ip: IP addresses.
+    """
 
     uri: dict[str, None] = dataclasses.field(default_factory=dict)
     uri_noscheme: dict[str, None] = dataclasses.field(default_factory=dict)
@@ -73,7 +82,7 @@ def sliding_windows(body: str, slice_step: int = 500, max_distance: int = 8192) 
     while len(body) - start > slice_step:
         end = start + slice_step
         boundary = eml_parser.regexes.window_slice_regex.search(body, max(end, scanned), end + max_distance)
-        if boundary:
+        if boundary is not None:
             end = boundary.start()
         elif len(body) - end <= max_distance:
             # No whitespace, but the body ends within reach, so the last token is complete.
@@ -90,14 +99,14 @@ def sliding_windows(body: str, slice_step: int = 500, max_distance: int = 8192) 
 class IndicatorFinder:
     """Finds the indicators in a text, with the settings of an `EmlParser`."""
 
-    def __init__(self, hosts: eml_parser.hosts.HostValidator, email_regex: regex.Pattern[str], include_www: bool, include_href: bool) -> None:
+    def __init__(self, hosts: eml_parser.hosts.HostValidator, email_regex: regex.Pattern[str], *, include_www: bool, include_href: bool) -> None:
         """Constructor.
 
         Args:
-            hosts (HostValidator): Validates the hosts of the indicators.
-            email_regex (regex.Pattern[str]): Pattern used to find e-mail addresses.
-            include_www (bool): Include potential URLs starting with www.
-            include_href (bool): Include potential URLs in HREFs matching non-simple regular expressions.
+            hosts: Validates the hosts of the indicators.
+            email_regex: Pattern used to find e-mail addresses.
+            include_www: Include potential URLs starting with www.
+            include_href: Include potential URLs in HREFs matching non-simple regular expressions.
         """
         self._hosts = hosts
         self._email_regex = email_regex
@@ -139,15 +148,23 @@ class IndicatorFinder:
         return found
 
     def _scan(self, body_slice: str, found: BodyIndicators, whitelist: eml_parser.hosts.IpWhitelist) -> None:
-        """Add the indicators other than URLs found in one slice of a text to *found*."""
+        """Add the indicators other than URLs found in one slice of a text to *found*.
+
+        Args:
+            body_slice: The slice of the text.
+            found: The indicators found so far, extended in place.
+            whitelist: The addresses which are not reported.
+        """
         for share in eml_parser.regexes.unc_regex.finditer(body_slice):
             found.unc[share.group(0).rstrip('.,;')] = None
 
         for match in self._email_regex.finditer(body_slice):
             address, login_url = _address_or_url_login(body_slice, match.start(1), match.end(1))
-            if login_url:
+            if login_url is not None:
                 found.uri_noscheme[login_url] = None
-            if address and self._email_regex.fullmatch(address) and self._hosts.valid_domain_or_ip(address.lower()):
+            if address is None or self._email_regex.fullmatch(address) is None:
+                continue
+            if self._hosts.valid_domain_or_ip(address.lower()) is not None:
                 found.email[address.lower()] = None
 
         self._add_domains(eml_parser.regexes.dom_regex.findall(body_slice), found.domain)
@@ -166,25 +183,34 @@ class IndicatorFinder:
         from each URL. This runs once over the deduplicated URLs after slicing to keep the cost linear in the body size.
         The URLs are percent-decoded, as the target of a redirector is usually encoded (`?url=https%3A%2F%2Fevil.example%2F`).
         The host is also added in the ASCII form a browser resolves, which covers non-ASCII host names (`пример.рф`, `аpple.com`).
+
+        Args:
+            found: The indicators found so far, extended in place.
+            whitelist: The addresses which are not reported.
         """
         for url in [*found.uri, *found.uri_noscheme]:
             host = _host_of(url)
-            ascii_host = eml_parser.hosts.ascii_host(host.rstrip('.')) if host else None
+            ascii_host = None if host is None else eml_parser.hosts.ascii_host(host.rstrip('.'))
 
             domain_candidates = eml_parser.regexes.dom_regex.findall(urllib.parse.unquote(url))
-            if ascii_host and eml_parser.regexes.dom_regex.fullmatch(ascii_host):
+            if ascii_host is not None and eml_parser.regexes.dom_regex.fullmatch(ascii_host) is not None:
                 domain_candidates.append(ascii_host)
             self._add_domains(domain_candidates, found.domain)
 
             # http://3232235777/ is a valid URL for browsers but contains no dotted IP address
-            if ascii_host:
+            if ascii_host is not None:
                 _add_ip(self._hosts.obfuscated_ip(ascii_host), found.ip, whitelist)
 
     def _add_share_hosts(self, found: BodyIndicators, whitelist: eml_parser.hosts.IpWhitelist) -> None:
-        """Add the hosts of the remote file shares in *found*: it is contacted (and authenticated to) when the path is opened."""
+        """Add the hosts of the remote file shares in *found*: it is contacted (and authenticated to) when the path is opened.
+
+        Args:
+            found: The indicators found so far, extended in place.
+            whitelist: The addresses which are not reported.
+        """
         for share in found.unc:
             share_host = self._hosts.share_host(share)
-            if not share_host:
+            if share_host is None:
                 continue
 
             try:
@@ -195,10 +221,15 @@ class IndicatorFinder:
                 _add_ip(share_host, found.ip, whitelist)
 
     def _add_domains(self, candidates: typing.Iterable[str], domains: dict[str, None]) -> None:
-        """Add the candidates which are valid domains, and not file names, lower-cased to *domains*."""
+        """Add the candidates which are valid domains, and not file names, lower-cased to *domains*.
+
+        Args:
+            candidates: Strings which look like a domain.
+            domains: The domains found so far, extended in place.
+        """
         for candidate in candidates:
             domain = candidate.lower()
-            if not self._hosts.is_file_name(domain) and self._hosts.valid_domain_or_ip(domain):
+            if not self._hosts.is_file_name(domain) and self._hosts.valid_domain_or_ip(domain) is not None:
                 domains[domain] = None
 
     def rendered_text(self, text: str, *, html: bool) -> tuple[str, list[tuple[int, int]]]:
@@ -239,8 +270,8 @@ class IndicatorFinder:
         """Find the URLs in a text as written, see `rendered_text()` and `_find_urls()`.
 
         Args:
-            text (str): Text input which should be searched for URLs.
-            html (bool): Whether the text is an HTML document.
+            text: Text input which should be searched for URLs.
+            html: Whether the text is an HTML document.
 
         Returns:
             list: The valid URLs, unique, in order of their first occurrence.
@@ -255,8 +286,8 @@ class IndicatorFinder:
         found in its text.
 
         Args:
-            text (str): The rendered text, see `rendered_text()`.
-            attribute_spans (list): The spans of the HTML attribute values in it.
+            text: The rendered text, see `rendered_text()`.
+            attribute_spans: The spans of the HTML attribute values in it.
 
         Returns:
             list: The valid URLs, unique, in order of their first occurrence.
@@ -310,8 +341,8 @@ class IndicatorFinder:
         text ends where the text around it begins (see `_end_of_text_url()`). The URL is validated as it is returned.
 
         Args:
-            url (str): A candidate found in a text, or the normalised value of an HTML attribute (with its opening quote).
-            in_attribute (bool): Whether the candidate is the value of an HTML attribute.
+            url: A candidate found in a text, or the normalised value of an HTML attribute (with its opening quote).
+            in_attribute: Whether the candidate is the value of an HTML attribute.
 
         Returns:
             str: The URL, or None if it is no valid URL.
@@ -325,7 +356,7 @@ class IndicatorFinder:
 
         # Browsers decode the host before they look at it (`http://%31%30%31%2e%31/` is 101.0.0.1).
         decoded_url = urllib.parse.unquote(url) if '%' in url else url
-        if not any(dot in decoded_url for dot in '.。．｡') and '[' not in decoded_url and not eml_parser.regexes.url_numeric_host_regex.match(decoded_url):
+        if not any(dot in decoded_url for dot in '.。．｡') and '[' not in decoded_url and eml_parser.regexes.url_numeric_host_regex.match(decoded_url) is None:
             # if we found a URL like e.g. http://afafasasfasfas; that makes no
             # sense, thus skip it, but include http://[2001:db8::1] and http://3232235777 (a numeric host is an IPv4 address)
             # Browsers also separate the labels of a host by the ideographic and full width full stops (http://example。com).
@@ -343,12 +374,20 @@ class IndicatorFinder:
 
         return url
 
-    def _is_host_name(self, host: str, has_scheme: bool) -> bool:
-        """Whether the host of an URL is written like a host name: as browsers accept it, and without a scheme as a DNS name."""
+    def _is_host_name(self, host: str, *, has_scheme: bool) -> bool:
+        """Whether the host of an URL is written like a host name: as browsers accept it, and without a scheme as a DNS name.
+
+        Args:
+            host: The host.
+            has_scheme: Whether the URL has a scheme.
+
+        Returns:
+            bool: Whether it is written like a host name.
+        """
         # A host with a code point browsers forbid as written (`|`, `^`, white space, ...) is none. A percent-encoded host is kept whatever it
         # decodes to: `www.example.com%40%65vil.example` is the obfuscation of an address, an indicator (its domains are taken from the
         # decoded URL, see `_add_url_hosts()`). An internationalised name must be valid.
-        if eml_parser.regexes.forbidden_domain_char_regex.search(host.replace('%', '')):
+        if eml_parser.regexes.forbidden_domain_char_regex.search(host.replace('%', '')) is not None:
             return False
 
         ascii_host = eml_parser.hosts.ascii_host(host)
@@ -361,6 +400,12 @@ class IndicatorFinder:
 
     def _has_valid_host(self, url: str) -> bool:
         """Whether an URL has a host which is a valid domain or IP address, see `clean_url()`.
+
+        Args:
+            url: The URL.
+
+        Returns:
+            bool: Whether its host is valid.
 
         Raises:
             ValueError: If the URL cannot be parsed.
@@ -389,7 +434,7 @@ class IndicatorFinder:
                 # Browsers accept only an IPv6 address in brackets, not the IPvFuture syntax which urllib accepts (`[v1.x]`).
                 return eml_parser.hosts.normalized_ip(host) is not None and self._hosts.valid_domain_or_ip(host) is not None
 
-        if any(char.isspace() for char in host) or not self._is_host_name(host, has_scheme):
+        if any(char.isspace() for char in host) or not self._is_host_name(host, has_scheme=has_scheme):
             # The path of an attribute URL may contain white space, a host may not (browsers reject it).
             return False
 
@@ -434,27 +479,43 @@ def _address_or_url_login(text: str, start: int, end: int) -> tuple[str | None, 
     delimiter = _TOKEN_DELIMITER_BEFORE.search(text, lower, start) if text[start - 1 : start] == ':' else None
     # without the start of the token (more than _MAX_LOGIN_PREFIX characters back) the match is taken as an address
     if text[start - 1 : start] == ':' and (delimiter is not None or lower == 0):
-        token_start = delimiter.end() if delimiter else 0
+        token_start = 0 if delimiter is None else delimiter.end()
         prefix = text[token_start:start]
         scheme = _URL_SCHEME_PREFIX.match(prefix)
         if scheme is not None and not any(char in prefix[scheme.end() :] + local_part for char in '/?#'):
             return None, None  # https://user:password@host, not http://host:8080/?email=a@example.com
         if scheme is None and local_part[:2] == '//' and not any(char in local_part[2:] for char in '/?#'):
             return None, None  # https://user@host: the match starts at "//"
-        if scheme is None and local_part[:2] != '//' and _LOGIN_USER.fullmatch(prefix) and prefix.lower() != 'mailto:' and _LOGIN_HOST_END.match(text, end):
+        if (
+            scheme is None
+            and local_part[:2] != '//'
+            and _LOGIN_USER.fullmatch(prefix) is not None
+            and prefix.lower() != 'mailto:'
+            and _LOGIN_HOST_END.match(text, end) is not None
+        ):
             rest = text[token_start:]
             return None, rest[: _end_of_text_url(rest)]
 
-    if _URL_IN_LOCAL_PART.search(local_part):
+    if _URL_IN_LOCAL_PART.search(local_part) is not None:
         return _URL_PATH_OR_QUERY_PREFIX.sub('', local_part, count=1) + value[len(local_part) :], None
     return value, None
 
 
 def _host_of(url: str) -> str | None:
-    """The host of an URL validated by `IndicatorFinder.clean_url()`: of a mailto URL the domain of its first address."""
+    """The host of an URL validated by `IndicatorFinder.clean_url()`: of a mailto URL the domain of its first address.
+
+    Args:
+        url: The URL.
+
+    Returns:
+        str: The host, or None.
+    """
     if url[:7].lower() == 'mailto:':
         match = _MAILTO_DOMAIN_REGEX.match(url, 7)
-        return match.group(1) if match else None
+        if match is None:
+            return None
+
+        return typing.cast('str', match.group(1))
 
     # Parsed like in clean_url(), so it can be parsed again.
     return urllib.parse.urlparse(url if ':/' in url else f'//{url}').hostname
@@ -466,6 +527,12 @@ def _end_of_text_url(url: str) -> int:
     An URL in text ends at white space, at `"`, `<` or `>` (see `_URL_END_CHARS`), at a backslash, at a comma in front of the path (host names have none), at a closing
     bracket whose opening one is not part of the URL and at an apostrophe which is not between two letters or digits (`it's` stays,
     `'http://example.com/x',` ends before the quote). Sentence punctuation at the end is not part of the URL either.
+
+    Args:
+        url: The URL and the text behind it.
+
+    Returns:
+        int: The length of the URL.
     """
     scheme_end = url.find('://')
     authority_start = 0 if scheme_end == -1 else scheme_end + 3
@@ -496,6 +563,12 @@ def _end_of_text_url(url: str) -> int:
 
 
 def _add_ip(ip: str | None, ips: dict[str, None], whitelist: eml_parser.hosts.IpWhitelist) -> None:
-    """Add an IP address to *ips*, unless it is None or whitelisted."""
-    if ip and ip not in whitelist:
+    """Add an IP address to *ips*, unless it is None or whitelisted.
+
+    Args:
+        ip: The IP address, or None.
+        ips: The IP addresses found so far, extended in place.
+        whitelist: The addresses which are not reported.
+    """
+    if ip is not None and ip not in whitelist:
         ips[ip] = None

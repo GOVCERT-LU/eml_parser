@@ -68,7 +68,7 @@ def decode_field(field: str) -> str:
     field and return it, else return a specified default value.
 
     Args:
-        field (str): String to decode
+        field: String to decode
 
     Returns:
         str: Clean encoded strings
@@ -83,7 +83,7 @@ def decode_field(field: str) -> str:
     for text, charset in _decoded:
         if isinstance(text, str):
             decoded_parts.append(text)
-        elif charset:
+        elif charset is not None and charset != '':
             decoded_parts.append(decode_string(text, charset))
         else:
             # @TODO might be an idea to check with charset-normalizer here
@@ -100,14 +100,14 @@ def decode_body(data: bytes, charset: str | None) -> str:
     URLs and e-mail addresses instead. Undecodable bytes are therefore replaced with a space, i.e. they act as a separator between indicators.
 
     Args:
-        data (bytes): The body.
-        charset (str, optional): The charset declared in the Content-Type header. If it is missing or unknown, or if decoding with it
+        data: The body.
+        charset: The charset declared in the Content-Type header. If it is missing or unknown, or if decoding with it
             loses bytes, the encoding is detected.
 
     Returns:
         str: The decoded body.
     """
-    if charset:
+    if charset is not None and charset != '':
         try:
             text = _redetect_if_damaged(data, data.decode(charset, 'replace'))
         except (LookupError, ValueError):
@@ -124,6 +124,12 @@ def encode_stored_text(text: str) -> bytes:
     """Encode text of a message as the stdlib parser stores it, i.e. with 8-bit bytes as the surrogates U+DC80 to U+DCFF.
 
     Other lone surrogates (e.g. of UTF-7 text) stand for no byte and cannot be encoded, they are replaced with U+FFFD.
+
+    Args:
+        text: The stored text.
+
+    Returns:
+        bytes: The bytes it stands for, other characters encoded as UTF-8.
     """
     return _NO_BYTE_SURROGATE_REGEX.sub('\ufffd', text).encode('utf-8', 'surrogateescape')
 
@@ -132,6 +138,13 @@ def _redetect_if_damaged(data: bytes, text: str) -> str:
     """Return the detected decoding of data instead of text, if text lost bytes (U+FFFD) because the declared charset is wrong.
 
     Declared charsets are often wrong (e.g. *us-ascii* for UTF-8 text). The detection is slow, so it is only run if needed and not for huge bodies.
+
+    Args:
+        data: The encoded text.
+        text: *data* decoded with its declared charset.
+
+    Returns:
+        str: *text*, or the detected decoding of *data*.
     """
     damage = text.count('\ufffd')
 
@@ -153,8 +166,8 @@ def decode_string(string: bytes, encoding: str | None = None) -> str:
     In any case we always return something.
 
     Args:
-        string (bytes): The bytes string to be decoded.
-        encoding (str, optional): An optional encoding hint.
+        string: The bytes string to be decoded.
+        encoding: An optional encoding hint.
 
     Returns:
         str: A decoded form of the string.
@@ -187,7 +200,12 @@ _ASCII_ALNUM = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 
 
 class ReferenceContext(enum.Enum):
-    """Where a text with character references is read, which decides which references are resolved (HTML tokenizer rules)."""
+    """Where a text with character references is read, which decides which references are resolved (HTML tokenizer rules).
+
+    Attributes:
+        HTML: An HTML document or attribute.
+        PLAIN_TEXT: A plain text, whose reader sees references as they are written.
+    """
 
     # An HTML document: every reference, a numeric one and a legacy named one (`&copy`) also without semicolon, except a legacy named one
     # without semicolon in front of "=", a letter or a digit. Browsers leave that one in attribute values (`href="?a=1&section=2"`); in text
@@ -199,7 +217,15 @@ class ReferenceContext(enum.Enum):
 
 
 def _numeric_reference(match: regex.Match[str], context: ReferenceContext) -> tuple[str, int] | None:
-    """The character a numeric reference stands for and its end, or None if it is left as it is."""
+    """The character a numeric reference stands for and its end, or None if it is left as it is.
+
+    Args:
+        match: A match of `_CHARACTER_REFERENCE_REGEX`.
+        context: Where the text is read.
+
+    Returns:
+        tuple: The character and the end of the reference in the text, or None.
+    """
     if context is ReferenceContext.PLAIN_TEXT and not match.group(0).endswith(';'):
         return None
     base, digits = ('x', match.group(1)[2:]) if match.group(1)[1] in 'xX' else ('', match.group(1)[1:])
@@ -210,7 +236,16 @@ def _numeric_reference(match: regex.Match[str], context: ReferenceContext) -> tu
 
 
 def _named_reference(text: str, match: regex.Match[str], context: ReferenceContext) -> tuple[str, int] | None:
-    """The character(s) a named reference stands for and its end in *text*, or None if it is left as it is."""
+    """The character(s) a named reference stands for and its end in *text*, or None if it is left as it is.
+
+    Args:
+        text: The text with the reference.
+        match: A match of `_CHARACTER_REFERENCE_REGEX` in it.
+        context: Where the text is read.
+
+    Returns:
+        tuple: The character(s) and the end of the reference in *text*, or None.
+    """
     body = match.group(1)
     # A complete reference; the table also has the legacy names without semicolon, which are only resolved below.
     if body.endswith(';') and body in html.entities.html5:
@@ -265,15 +300,15 @@ def decode_character_references(text: str, context: ReferenceContext) -> str:
     return ''.join(pieces)
 
 
-def normalize_attribute_url(value: str, unescape: bool = True) -> str:
+def normalize_attribute_url(value: str, *, unescape: bool = True) -> str:
     """Normalise the value of an HTML attribute containing an URL the way a browser does before using it.
 
     Character references are resolved, tabs and line feeds (which browsers drop from URLs anywhere) are removed and backslashes
     after the scheme are treated as slashes, so an obfuscated `ht&#9;tp:` followed by backslashes becomes a plain `http://` URL.
 
     Args:
-        value (str): The raw attribute value, possibly with the opening quote.
-        unescape (bool): Resolve the character references (see `ReferenceContext.HTML`); False if this was done already.
+        value: The raw attribute value, possibly with the opening quote.
+        unescape: Resolve the character references (see `ReferenceContext.HTML`); False if this was done already.
 
     Returns:
         str: The normalised value.
@@ -283,7 +318,7 @@ def normalize_attribute_url(value: str, unescape: bool = True) -> str:
 
     value = value.translate(eml_parser.regexes.url_drop_chars_table)
 
-    if eml_parser.regexes.url_backslash_scheme_regex.match(value):
+    if eml_parser.regexes.url_backslash_scheme_regex.match(value) is not None:
         # Backslashes are treated like slashes up to the query string or fragment.
         end = min((pos for pos in (value.find('?'), value.find('#')) if pos != -1), default=len(value))
         value = value[:end].replace('\\', '/') + value[end:]
@@ -327,14 +362,29 @@ def _dateutil_zone(name: str | None, offset: int | None) -> dt.tzinfo | None:
 
     Without it, dateutil warns about unknown names (and announces it will raise in a future version), and it takes a name equal to the
     zone of the analysing machine (`time.tzname`, e.g. "CET") as that local zone, which made the result depend on the machine.
+
+    Args:
+        name: The name of the zone, if the date has one.
+        offset: Its offset in seconds, if the date has one.
+
+    Returns:
+        datetime.tzinfo: The time zone, or None if the date has none.
     """
     if offset is not None:
         return dateutil.tz.tzoffset(name, offset)
-    return dt.UTC if name else None
+    return None if name is None else dt.UTC
 
 
 def _offset(hours: int, minutes: int) -> int | None:
-    """The offset in minutes of a zone, or None if it cannot be one: RFC 5322 allows minutes 00 to 59, datetime less than 24 hours."""
+    """The offset in minutes of a zone, or None if it cannot be one: RFC 5322 allows minutes 00 to 59, datetime less than 24 hours.
+
+    Args:
+        hours: The hours of the offset.
+        minutes: The minutes of the offset.
+
+    Returns:
+        int: The offset in minutes, or None.
+    """
     if minutes > 59 or hours > 23:
         return None
     return hours * 60 + minutes
@@ -344,6 +394,12 @@ def _rfc5322_year(year: str) -> int | None:
     """The year of a date as RFC 5322 reads it, or None for a sign, a single digit and years datetime cannot hold.
 
     Two digits 00-49 are 2000-2049, other two and three digit years are 1900 + year, four or more digits are taken as written.
+
+    Args:
+        year: The year as it is written.
+
+    Returns:
+        int: The year, or None.
     """
     if not year.isdigit() or len(year) < 2:
         return None
@@ -356,7 +412,14 @@ def _rfc5322_year(year: str) -> int | None:
 
 
 def _rfc5322_date(match: regex.Match[str]) -> dt.datetime | None:
-    """The date of a match of `_RFC5322_DATE`, or None if a part is out of the range of RFC 5322 (or datetime)."""
+    """The date of a match of `_RFC5322_DATE`, or None if a part is out of the range of RFC 5322 (or datetime).
+
+    Args:
+        match: A match of `_RFC5322_DATE`.
+
+    Returns:
+        datetime.datetime: The date, or None.
+    """
     year = _rfc5322_year(match['year'])
     if year is None or not all(match[part] is None or match[part].isdigit() for part in ('day', 'hour', 'minute', 'second')):
         return None
@@ -395,7 +458,7 @@ def robust_string2date(line: str) -> dt.datetime:
     returned. In case there is no timezone information in the parsed date, we set it to UTC.
 
     Args:
-        line (str): A string which should be parsed.
+        line: A string which should be parsed.
 
     Returns:
         datetime.datetime: Returns a datetime.datetime object.
@@ -412,7 +475,14 @@ def robust_string2date(line: str) -> dt.datetime:
 
 
 def _parse_date(text: str) -> dt.datetime | None:
-    """The date of a text without comments and with collapsed whitespace, see `robust_string2date()`; None if it is no valid date."""
+    """The date of a text without comments and with collapsed whitespace, see `robust_string2date()`; None if it is no valid date.
+
+    Args:
+        text: The text of the date.
+
+    Returns:
+        datetime.datetime: The date, or None.
+    """
     if text == '':
         return None
 
@@ -431,7 +501,14 @@ def _parse_date(text: str) -> dt.datetime | None:
 
 
 def _dateutil_date(text: str) -> dt.datetime | None:
-    """The date of a text in another form than RFC 5322 (e.g. ISO 8601) parsed by dateutil, or None if it is no valid date."""
+    """The date of a text in another form than RFC 5322 (e.g. ISO 8601) parsed by dateutil, or None if it is no valid date.
+
+    Args:
+        text: The text of the date.
+
+    Returns:
+        datetime.datetime: The date, or None.
+    """
     if (offset := _TRAILING_OFFSET.search(text)) is not None:
         digits = offset['hours'] + (offset['minutes'] or '')
         if len(digits) != 4 or _offset(int(digits[:2]), int(digits[2:])) is None:
@@ -478,17 +555,17 @@ def json_serial(obj: object) -> str:
     if isinstance(obj, bytes):
         return obj.decode('ascii')
 
-    raise TypeError(f'Type not serializable - {str(type(obj))}')
+    raise TypeError(f'Type not serializable - {type(obj)!s}')
 
 
-def export_to_json(parsed_msg: dict[str, typing.Any], sort_keys: bool = False) -> str:
+def export_to_json(parsed_msg: dict[str, typing.Any], sort_keys: bool = False) -> str:  # noqa: FBT001, FBT002 - public API
     """Function to convert a parsed e-mail dict to a JSON string.
 
     Args:
-        parsed_msg (dict): The parsed e-mail dict which is the result of
-                           one of the decode_email functions.
-        sort_keys (bool, optional): If True, sorts the keys in the JSON output.
-                                    Default: False.
+        parsed_msg: The parsed e-mail dict which is the result of
+            one of the decode_email functions.
+        sort_keys: If True, sorts the keys in the JSON output.
+            Default: False.
 
     Returns:
         str: Returns the JSON string.
@@ -518,7 +595,15 @@ def rfc2047_decode(value: str | email.header.Header) -> str:
 
 
 def _decode_rfc2047_fragment(fragment: str | bytes, charset: str | None) -> str:
-    """Decode one fragment returned by `decode_header()`, see `rfc2047_decode()`."""
+    """Decode one fragment returned by `decode_header()`, see `rfc2047_decode()`.
+
+    Args:
+        fragment: The text or the bytes of the fragment.
+        charset: The declared charset, None for text which is not encoded.
+
+    Returns:
+        str: The decoded text.
+    """
     if isinstance(fragment, str):
         # decode_header returns str (not bytes) for fragments which did not
         # need RFC2047 decoding, e.g. when the whole value is plain ASCII.
@@ -536,7 +621,12 @@ def _decode_rfc2047_fragment(fragment: str | bytes, charset: str | None) -> str:
 
 
 class _NextOccurrence:
-    """The next occurrence of a substring at or after a position, for positions which never decrease: each part of the text is searched once."""
+    """The next occurrence of a substring at or after a position, for positions which never decrease: each part of the text is searched once.
+
+    Args:
+        text: The text to search.
+        substring: The substring to find.
+    """
 
     def __init__(self, text: str, substring: str) -> None:
         self._text = text
@@ -544,7 +634,14 @@ class _NextOccurrence:
         self._found = text.find(substring)
 
     def at_or_after(self, position: int) -> int:
-        """Position of the next occurrence at or after *position* (not before the previous query), or -1."""
+        """Position of the next occurrence at or after *position* (not before the previous query), or -1.
+
+        Args:
+            position: Where the search starts.
+
+        Returns:
+            int: The position of the occurrence, or -1.
+        """
         if self._found != -1 and self._found < position:
             self._found = self._text.find(self._substring, position)
 
@@ -559,6 +656,12 @@ def _split_encoded_words(text: str) -> list[str]:
     a line feed), the encoding is one of "qQbB", and the encoded text runs up to the first "?=" before the next line feed. The
     regular expression of the stdlib finds the same words, but it searches to the end of the line from every "=?" without a
     closing "?=", which is quadratic in their number.
+
+    Args:
+        text: The text to split.
+
+    Returns:
+        list: The parts of the text, 4 * n + 1 for n encoded words.
     """
     parts: list[str] = []
     closings = _NextOccurrence(text, '?=')
@@ -575,7 +678,7 @@ def _split_encoded_words(text: str) -> list[str]:
         line_feed = line_feeds.at_or_after(charset_end + 3)
         is_word = text[charset_end + 1 : charset_end + 2] in ('q', 'Q', 'b', 'B') and text[charset_end + 2 : charset_end + 3] == '?'
 
-        if not is_word or closing == -1 or line_feed != -1 and line_feed < closing:
+        if not is_word or closing == -1 or (line_feed != -1 and line_feed < closing):
             # A word starting later has its charset end no earlier, so the positions asked from closings and line_feeds never decrease.
             start = text.find('=?', start + 1)
             continue
@@ -605,7 +708,7 @@ def decode_header(value: str | email.header.Header) -> list[tuple[bytes | str, s
         email.errors.HeaderParseError: If an encoded word cannot be decoded, e.g. invalid base64.
     """
     if isinstance(value, email.header.Header):
-        return email.header.decode_header(value)
+        return typing.cast('list[tuple[bytes | str, str | None]]', email.header.decode_header(value))
 
     if len(_split_encoded_words(value)) == 1:
         return [(value, None)]
@@ -624,7 +727,7 @@ def decode_header(value: str | email.header.Header) -> list[tuple[bytes | str, s
     # White space between two encoded words is dropped.
     kept_words = []
     for index, word in enumerate(words):
-        between_encoded_words = 0 < index < len(words) - 1 and words[index - 1][1] and words[index + 1][1]
+        between_encoded_words = 0 < index < len(words) - 1 and bool(words[index - 1][1]) and bool(words[index + 1][1])
         if not (between_encoded_words and word[0].isspace()):
             kept_words.append(word)
 
@@ -648,8 +751,8 @@ def noparenthesis(line: str, replacement: str = '') -> str:
     """Remove nested parentheses, until no pairs of matching parentyheses are present.
 
     Args:
-        line (str): Input text to search in for parentheses.
-        replacement (str): Inserted in place of every removed pair, e.g. a space so that the text around it is not glued together.
+        line: Input text to search in for parentheses.
+        replacement: Inserted in place of every removed pair, e.g. a space so that the text around it is not glued together.
 
     Returns:
         str: Return a string with all text in matching parentheses removed. For example,

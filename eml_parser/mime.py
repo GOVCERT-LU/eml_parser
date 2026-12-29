@@ -21,13 +21,21 @@ _DECODED_TRANSFER_ENCODINGS = frozenset(('quoted-printable', 'base64', 'x-uuenco
 
 
 class BodyPart(typing.NamedTuple):
-    """A text part of the e-mail, see `text_parts()`."""
+    """A text part of the e-mail, see `text_parts()`.
 
-    encoding: str  # content transfer encoding, lower-cased
-    text: str  # the decoded text
-    headers: collections.abc.Sequence[tuple[str, str | email.header.Header]]  # the header fields of the part
-    boundary: str | None  # boundary of the enclosing multipart, if any
-    html: bool = False  # whether the text is an HTML document, see `is_html_part()`
+    Attributes:
+        encoding: The content transfer encoding, lower-cased.
+        text: The decoded text.
+        headers: The header fields of the part.
+        boundary: The boundary of the enclosing multipart, if any.
+        html: Whether the text is an HTML document, see `is_html_part()`.
+    """
+
+    encoding: str
+    text: str
+    headers: collections.abc.Sequence[tuple[str, str | email.header.Header]]
+    boundary: str | None
+    html: bool = False
 
 
 def find_header_start(data: bytes) -> int:
@@ -69,7 +77,7 @@ def payload_text(part: email.message.Message) -> list[email.message.Message] | s
     content transfer encoding (the stdlib offers the undecoded bytes only that way).
 
     Args:
-        part (email.message.Message): The part.
+        part: The part.
 
     Returns:
         The list of sub-parts of a multipart part, otherwise the text.
@@ -89,6 +97,12 @@ def _stored_payload(part: email.message.Message) -> str:
     split, that is the wrong charset for all its sub-parts, and without one the bytes are lost. The bytes are taken as they are
     instead, which `get_payload(decode=True)` returns unless it decodes the content transfer encoding; then the decoded text is
     encoded as UTF-8.
+
+    Args:
+        part: The MIME part.
+
+    Returns:
+        str: The payload.
     """
     if str(part.get('content-transfer-encoding', '')).lower() in _DECODED_TRANSFER_ENCODINGS:
         data = eml_parser.decode.encode_stored_text(typing.cast('str', payload_text(part)))
@@ -102,6 +116,12 @@ def filename(part: email.message.Message) -> str:
     """Return the file name of a part, or an empty string if it has none or it cannot be decoded.
 
     The stdlib fails on some malformed parameters, e.g. with a ValueError on an RFC 2231 value with a NUL in its charset.
+
+    Args:
+        part: The MIME part.
+
+    Returns:
+        str: The file name.
     """
     try:
         return part.get_filename('')
@@ -117,11 +137,11 @@ def iter_parts(msg: email.message.Message, recursion_limit: int) -> collections.
     The walk is iterative, so the nesting depth is limited by *recursion_limit* only and not by the Python stack.
 
     Args:
-        msg (email.message.Message): The message.
+        msg: The message.
         recursion_limit: Maximum nesting depth of the parts.
 
     Yields:
-        tuple: The part and the boundary of the multipart which encloses it (None for the message itself).
+        tuple: The part and the boundary of the multipart which encloses it, if any.
 
     Raises:
         RecursionError: If the parts are nested deeper than *recursion_limit*.
@@ -148,14 +168,22 @@ def iter_parts(msg: email.message.Message, recursion_limit: int) -> collections.
             stack.append((sub_part, part_boundary, depth + 1))
 
 
-def _guess_boundary(payload: str, declared: str | None) -> str | None:
-    """Find the boundary of a multipart payload: the declared one if it occurs, else the first line which looks like a delimiter (`--something`)."""
-    if declared and f'--{declared}' in payload:
+def _guess_boundary(payload: str, declared: str) -> str | None:
+    """Find the boundary of a multipart payload: the declared one if it occurs, else the first line which looks like a delimiter (`--something`).
+
+    Args:
+        payload: The payload of the multipart part.
+        declared: The declared boundary, empty if there is none.
+
+    Returns:
+        str: The boundary, or None if there is no delimiter.
+    """
+    if declared != '' and f'--{declared}' in payload:
         return declared
 
     for match in eml_parser.regexes.multipart_boundary_guess_regex.finditer(payload):
         if not match.group(1).endswith('--'):
-            return match.group(1)
+            return typing.cast('str', match.group(1))
 
     return None
 
@@ -163,10 +191,15 @@ def _guess_boundary(payload: str, declared: str | None) -> str | None:
 def _split_multipart(part: email.message.Message, payload: str, policy: email.policy.Policy) -> bool:
     """Split the payload of a multipart part which the stdlib left as one string, see `repair_multipart()`.
 
+    Args:
+        part: The multipart part, changed in place.
+        payload: Its payload.
+        policy: The policy to parse the sub-parts with.
+
     Returns:
         bool: Whether the part was split. If not, it is turned into a text part.
     """
-    boundary = _guess_boundary(payload, part.get_boundary(failobj=None))
+    boundary = _guess_boundary(payload, part.get_boundary(''))
 
     if boundary is None:
         part.replace_header('Content-Type', 'text/plain')
@@ -202,8 +235,8 @@ def repair_multipart(msg: email.message.Message, policy: email.policy.Policy) ->
     of being ignored. The defects reported by the stdlib are kept. Parts created by the repair are checked as well.
 
     Args:
-        msg (email.message.Message): The parsed message, modified in place.
-        policy (email.policy.Policy): The policy the message was parsed with, used for the repaired parts.
+        msg: The parsed message, modified in place.
+        policy: The policy the message was parsed with, used for the repaired parts.
     """
     parts = [msg]
 
@@ -228,8 +261,8 @@ def is_text_part(part: email.message.Message, filename_lower: str) -> bool:
     Data attachments (XML, JSON, CSV, ...) are not scanned, and neither are attachments larger than `MAX_TEXT_ATTACHMENT_SIZE`.
 
     Args:
-        part (email.message.Message): The part.
-        filename_lower (str): The lower-cased file name of the part.
+        part: The part.
+        filename_lower: The lower-cased file name of the part.
 
     Returns:
         bool: Whether the part is scanned as text.
@@ -253,7 +286,15 @@ _HTML_EXTENSIONS = ('.htm', '.html', '.xhtml', '.shtml', '.svg', '.hta')
 
 
 def is_html_part(part: email.message.Message, filename_lower: str) -> bool:
-    """Whether a text part is an HTML (or XML) document, whose character references its reader sees resolved."""
+    """Whether a text part is an HTML (or XML) document, whose character references its reader sees resolved.
+
+    Args:
+        part: The text part.
+        filename_lower: Its file name, lower-cased.
+
+    Returns:
+        bool: Whether it is an HTML document.
+    """
     return part.get_content_type() in _HTML_CONTENT_TYPES or filename_lower.endswith(_HTML_EXTENSIONS)
 
 
@@ -261,8 +302,8 @@ def text_parts(msg: email.message.Message, recursion_limit: int) -> list[BodyPar
     """Retrieve all text parts of an e-mail, i.e. the text parts and the attachments which are scanned as text (see `is_text_part()`).
 
     Args:
-        msg (email.message.Message): The e-mail message.
-        recursion_limit (int): Maximum nesting depth of the parts.
+        msg: The e-mail message.
+        recursion_limit: Maximum nesting depth of the parts.
 
     Returns:
         list: The text parts, in the order of the message.

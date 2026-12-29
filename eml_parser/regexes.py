@@ -1,5 +1,7 @@
 """This module contains a number of regular expressions used by this Library."""
 
+import typing
+
 import regex as re
 
 __author__ = 'Toth Georges, Jung Paul'
@@ -87,13 +89,13 @@ def findall_ipv6(text: str) -> list[str]:
     An address has either a "::" or at least seven colons (six with an embedded IPv4 address), so most of the text is rejected by two cheap checks.
 
     Args:
-        text (str): Text input which should be searched for IPv6 addresses.
+        text: Text input which should be searched for IPv6 addresses.
 
     Returns:
         list: The addresses, in order of appearance.
     """
     if '::' in text or text.count(':') >= 6:
-        return ipv6_regex.findall(text)
+        return typing.cast('list[str]', ipv6_regex.findall(text))
 
     return []
 
@@ -175,7 +177,7 @@ def href_value_spans(body: str) -> list[tuple[int, int]]:
     Linear in the length of the body: the nearest "<" and ">" in front of an attribute are tracked while the text is read once.
 
     Args:
-        body (str): Text input which should be searched for attribute URLs.
+        body: Text input which should be searched for attribute URLs.
 
     Returns:
         list: Start and end of the attribute values (the opening quote included), in order of appearance.

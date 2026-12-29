@@ -17,7 +17,9 @@ def find_urls(text: str, *, html: bool = False, **settings: bool) -> list[str]:
     """The URLs found in a text with the given settings of `EmlParser` (its defaults for the others)."""
     options = {'include_www': True, 'include_href': True, 'domain_force_tld': False, 'ip_force_routable': False} | settings
     hosts = eml_parser.hosts.HostValidator(domain_force_tld=options['domain_force_tld'], ip_force_routable=options['ip_force_routable'])
-    finder = eml_parser.indicators.IndicatorFinder(hosts, eml_parser.regexes.email_no_force_tld_regex, options['include_www'], options['include_href'])
+    finder = eml_parser.indicators.IndicatorFinder(
+        hosts, eml_parser.regexes.email_no_force_tld_regex, include_www=options['include_www'], include_href=options['include_href']
+    )
     return finder.find_urls(text, html=html)
 
 
@@ -787,7 +789,10 @@ def test_mailto_url_with_bracket_in_the_address() -> None:
     # Act
     found = find_urls(text)
     indicators = eml_parser.indicators.IndicatorFinder(
-        eml_parser.hosts.HostValidator(domain_force_tld=False, ip_force_routable=False), eml_parser.regexes.email_no_force_tld_regex, True, True
+        eml_parser.hosts.HostValidator(domain_force_tld=False, ip_force_routable=False),
+        eml_parser.regexes.email_no_force_tld_regex,
+        include_www=True,
+        include_href=True,
     ).find(text, eml_parser.hosts.IpWhitelist.from_entries(()))
 
     # Assert
@@ -875,7 +880,10 @@ def test_find_urls_resolves_references_by_context() -> None:
 def test_rendered_text_keeps_text_without_references() -> None:
     """A text without "&" is returned as it is, with the attribute values in it."""
     finder = eml_parser.indicators.IndicatorFinder(
-        eml_parser.hosts.HostValidator(domain_force_tld=False, ip_force_routable=False), eml_parser.regexes.email_no_force_tld_regex, True, True
+        eml_parser.hosts.HostValidator(domain_force_tld=False, ip_force_routable=False),
+        eml_parser.regexes.email_no_force_tld_regex,
+        include_www=True,
+        include_href=True,
     )
     text = '<a href="https://a.example/">a</a>'
 

@@ -76,22 +76,36 @@ class PartData:
     the parse result (`body[].hash` or `attachment[].hash['sha256']`). A consumer
     can therefore correlate a scan hit with the part in the
     result without the plaintext ever appearing in it.
+
+    Attributes:
+        kind: *body* for a text part, *attachment* for a part parsed as attachment.
+        data: The content of the part, exactly the bytes that were hashed.
+        sha256: The SHA-256 of *data*, in hexadecimal.
+        content_type: The content type of the part, e.g. *text/html*.
+        filename: The file name of an attachment (`part-000` if it has none), None for a text part.
+        content_headers: The header fields of the part, by lower-cased name.
+        boundary: The boundary of the multipart which encloses a text part, if any; None for an attachment.
     """
 
-    kind: str  # 'body' for a text part, 'attachment' for a part parsed as attachment
-    data: bytes  # the part content, exactly the bytes that were hashed
-    sha256: str  # SHA-256 of `data`, hex encoded
-    content_type: str | None  # content type of the part, e.g. 'text/html'
-    filename: str | None  # attachment file name, if any
-    content_headers: dict[str, list[str]]  # part headers, lower-cased names
-    boundary: str | None  # boundary of the enclosing multipart, if any
+    kind: str
+    data: bytes
+    sha256: str
+    content_type: str | None
+    filename: str | None
+    content_headers: dict[str, list[str]]
+    boundary: str | None
 
 
 class EmlParser:
-    """eml-parser class."""
+    """eml-parser class.
+
+    Attributes:
+        MULTIPART_RECURSION_LIMIT: The deepest nesting of MIME parts which is parsed.
+    """
 
     MULTIPART_RECURSION_LIMIT = 100
 
+    # ruff: disable[FBT001, FBT002] - the positional parameters are public API
     def __init__(  # noqa: PLR0917 - the positional parameters are public API
         self,
         include_raw_body: bool = False,
@@ -111,45 +125,44 @@ class EmlParser:
         """Initialisation.
 
         Args:
-            include_raw_body (bool, optional): Boolean parameter which indicates whether
-                                               to include the original file contents in
-                                               the returned structure: the text parts in
-                                               `raw_body` (content transfer encoding and
-                                               decoded text), the text of each part in
-                                               `body[].content` and the indicators in plain
-                                               text instead of hashed. Default is False.
-            include_attachment_data (bool, optional): Boolean parameter which indicates whether
-                                                      to include raw attachment data in the
-                                                      returned structure. Default is False.
-            pconf (dict, optional): A dict with various optional configuration parameters,
-                                    e.g. whitelist IPs, whitelist e-mail addresses, etc.
-            policy (CustomPolicy, optional): Policy to use when parsing e-mails.
-                                                    Default = CustomPolicy.
-            ignore_bad_start (bool, optional): Ignore invalid file start, i.e. any lines in front of the first header field.
-            email_force_tld (bool, optional): Only match e-mail addresses with a TLD, i.e. exclude something like
-                                              john@doe. If enabled, it uses domain_force_tld and ip_force_routable settings
-                                              to validate the host portion of the address. By default this is disabled.
-            domain_force_tld (bool, optional): For domain validation, requires global IP or a valid TLD.
-                                               By default this is disabled.
-            ip_force_routable (bool, optional): For IP validation, requires globally routable IP.
-                                               By default this is disabled.
-            parse_attachments (bool, optional): Set this to false if you want to disable the parsing of attachments.
-                                                Please note that HTML attachments as well as other text data marked to be
-                                                in-lined, will always be parsed.
-            include_www (bool, optional): Include potential URLs starting with www
-            include_href (bool, optional): Include potential URLs in HREFs matching non-simple regular expressions
-            part_hook (Callable[[PartData], None], optional): Callback invoked for every part of
-                                                               the e-mail (text parts and attachments) with the
-                                                               part's data, at the point where its hash is computed.
-                                                               The data is passed exactly as hashed (see `PartData`), so
-                                                               it can be scanned without the plaintext
-                                                               ending up in the returned structure. The callback is
-                                                               invoked independently of `include_raw_body` and
-                                                               `include_attachment_data`, and text attachments are
-                                                               delivered once per representation (as `body` and as
-                                                               `attachment`), like in the result itself. Exceptions
-                                                               raised by the callback are not caught. Default is None.
-
+            include_raw_body: Boolean parameter which indicates whether
+                to include the original file contents in
+                the returned structure: the text parts in
+                `raw_body` (content transfer encoding and
+                decoded text), the text of each part in
+                `body[].content` and the indicators in plain
+                text instead of hashed. Default is False.
+            include_attachment_data: Boolean parameter which indicates whether
+                to include raw attachment data in the
+                returned structure. Default is False.
+            pconf: A dict with various optional configuration parameters,
+                e.g. whitelist IPs, whitelist e-mail addresses, etc.
+            policy: Policy to use when parsing e-mails.
+                Default = CustomPolicy.
+            ignore_bad_start: Ignore invalid file start, i.e. any lines in front of the first header field.
+            email_force_tld: Only match e-mail addresses with a TLD, i.e. exclude something like
+                john@doe. If enabled, it uses domain_force_tld and ip_force_routable settings
+                to validate the host portion of the address. By default this is disabled.
+            domain_force_tld: For domain validation, requires global IP or a valid TLD.
+                By default this is disabled.
+            ip_force_routable: For IP validation, requires globally routable IP.
+                By default this is disabled.
+            parse_attachments: Set this to false if you want to disable the parsing of attachments.
+                Please note that HTML attachments as well as other text data marked to be
+                in-lined, will always be parsed.
+            include_www: Include potential URLs starting with www
+            include_href: Include potential URLs in HREFs matching non-simple regular expressions
+            part_hook: Callback invoked for every part of
+                the e-mail (text parts and attachments) with the
+                part's data, at the point where its hash is computed.
+                The data is passed exactly as hashed (see `PartData`), so
+                it can be scanned without the plaintext
+                ending up in the returned structure. The callback is
+                invoked independently of `include_raw_body` and
+                `include_attachment_data`, and text attachments are
+                delivered once per representation (as `body` and as
+                `attachment`), like in the result itself. Exceptions
+                raised by the callback are not caught. Default is None.
         """
         self.include_raw_body = include_raw_body
         self.include_attachment_data = include_attachment_data
@@ -162,14 +175,16 @@ class EmlParser:
 
         self.email_regex = eml_parser.regexes.email_force_tld_regex if email_force_tld else eml_parser.regexes.email_no_force_tld_regex
         self.policy = policy or CustomPolicy(email_regex=self.email_regex)
-        self._hosts = eml_parser.hosts.HostValidator(domain_force_tld, ip_force_routable)
-        self._indicators = eml_parser.indicators.IndicatorFinder(self._hosts, self.email_regex, include_www, include_href)
+        self._hosts = eml_parser.hosts.HostValidator(domain_force_tld=domain_force_tld, ip_force_routable=ip_force_routable)
+        self._indicators = eml_parser.indicators.IndicatorFinder(self._hosts, self.email_regex, include_www=include_www, include_href=include_href)
 
         # The message being parsed, and the IP addresses of pconf['whiteip'], read at the start of each message (pconf may change between messages).
         self.msg = email.message.Message()
         self._whitelist = eml_parser.hosts.IpWhitelist.from_entries(())
 
-    def decode_email(self, eml_file: os.PathLike[str] | str, ignore_bad_start: bool = False) -> dict[str, typing.Any]:
+    # ruff: enable[FBT001, FBT002]
+
+    def decode_email(self, eml_file: os.PathLike[str] | str, ignore_bad_start: bool = False) -> dict[str, typing.Any]:  # noqa: FBT001, FBT002 - public API
         """Function for decoding an EML file into an easily parsable structure.
 
         Some intelligence is applied while parsing the file in order to work around
@@ -187,7 +202,7 @@ class EmlParser:
         """
         return self.decode_email_bytes(pathlib.Path(eml_file).read_bytes(), ignore_bad_start=ignore_bad_start)
 
-    def decode_email_bytes(self, eml_file: bytes, ignore_bad_start: bool = False) -> dict[str, typing.Any]:
+    def decode_email_bytes(self, eml_file: bytes, ignore_bad_start: bool = False) -> dict[str, typing.Any]:  # noqa: FBT001, FBT002 - public API
         """Function for decoding an EML file into an easily parsable structure.
 
         Some intelligence is applied while parsing the file in order to work around
@@ -217,13 +232,17 @@ class EmlParser:
             return self._parse_email()
 
     def _parse_email(self) -> dict[str, typing.Any]:
-        """Parse the message in `self.msg` into the result of `decode_email_bytes()`."""
+        """Parse the message in `self.msg` into the result of `decode_email_bytes()`.
+
+        Returns:
+            dict: The result.
+        """
         self._whitelist = eml_parser.hosts.IpWhitelist.from_entries(self.pconf.get('whiteip', []))
         headers_struc = self._parse_header()
 
         body_parts = eml_parser.mime.text_parts(self.msg, self.MULTIPART_RECURSION_LIMIT)
         is_multipart = len(body_parts) != 1
-        bodies = [self._parse_body_part(body_part, is_multipart) for body_part in body_parts]
+        bodies = [self._parse_body_part(body_part, multipart=is_multipart) for body_part in body_parts]
 
         header = eml_parser.headers.fields(self.msg)
         headers_struc['header'] = header
@@ -247,7 +266,11 @@ class EmlParser:
         return report_struc
 
     def _parse_header(self) -> dict[str, typing.Any]:
-        """Build the header of the result from the subject to the received lines: defects, sender, recipients, date and path of the message."""
+        """Build the header of the result from the subject to the received lines: defects, sender, recipients, date and path of the message.
+
+        Returns:
+            dict: The header of the result.
+        """
         headers_struc: dict[str, typing.Any] = {'subject': eml_parser.decode.decode_field(self.msg.get('subject', ''))}
 
         # The sender adds a defect if the field is malformed.
@@ -264,9 +287,9 @@ class EmlParser:
         if sender_addresses not in ([], [sender]):
             headers_struc['from_addresses'] = sender_addresses
 
-        headers_struc['to'] = eml_parser.headers.addresses(self.msg, 'to', self.email_regex, self.email_force_tld)
+        headers_struc['to'] = eml_parser.headers.addresses(self.msg, 'to', self.email_regex, email_force_tld=self.email_force_tld)
         for key, field_name in (('cc', 'cc'), ('delivered_to', 'delivered-to')):
-            if addresses := eml_parser.headers.addresses(self.msg, field_name, self.email_regex, self.email_force_tld):
+            if addresses := eml_parser.headers.addresses(self.msg, field_name, self.email_regex, email_force_tld=self.email_force_tld):
                 headers_struc[key] = addresses
 
         # The default date is used if the field is absent.
@@ -323,12 +346,19 @@ class EmlParser:
         return result
 
     def _collect_received_hosts(self, received_line: str, recipients: list[str], found: dict[str, list[str]]) -> None:
-        """Add the IP addresses, domains and e-mail addresses (other than the recipients) of a received line to *found*."""
+        """Add the IP addresses, domains and e-mail addresses (other than the recipients) of a received line to *found*.
+
+        Args:
+            received_line: The received line.
+            recipients: Addresses which are not added.
+            found: The lists of the result by key, extended in place.
+        """
         for ip in eml_parser.regexes.findall_ipv6(received_line) + eml_parser.regexes.ipv4_regex.findall(received_line):
             if ip in self._whitelist:
                 continue
 
-            if valid_ip := self._hosts.valid_domain_or_ip(ip):
+            valid_ip = self._hosts.valid_domain_or_ip(ip)
+            if valid_ip is not None:
                 found['received_ip'].append(valid_ip)
             else:
                 logger.debug('Invalid IP in received line - "%s"', ip)
@@ -345,7 +375,14 @@ class EmlParser:
                 found['received_email'].append(mail_candidate)
 
     def _received_recipients(self, received: list[dict[str, typing.Any]]) -> list[str]:
-        """The recipients of all received lines, unique and without the ones in `pconf['whitefor']`, for a rapid search."""
+        """The recipients of all received lines, unique and without the ones in `pconf['whitefor']`, for a rapid search.
+
+        Args:
+            received: The parsed received lines.
+
+        Returns:
+            list: The recipients, in order.
+        """
         whitefor = self.pconf.get('whitefor', [])
         recipients: dict[str, None] = {}
 
@@ -379,7 +416,7 @@ class EmlParser:
                 if found_smtpin[byhostentry] > 1:  # Twice found the header...
                     parsed_routing.setdefault('warning', []).append('Duplicate SMTP by entrypoint')
 
-    def _parse_body_part(self, body_part: eml_parser.mime.BodyPart, multipart: bool) -> dict[str, typing.Any]:
+    def _parse_body_part(self, body_part: eml_parser.mime.BodyPart, *, multipart: bool) -> dict[str, typing.Any]:
         """Build the entry of a text part in the parse result: its indicators (or their hashes), header fields and hash.
 
         Args:
@@ -417,7 +454,7 @@ class EmlParser:
             entry['content'] = body_part.text
 
         # Sometimes bad people play with multiple header instances. We "display" the "LAST" one, as does thunderbird.
-        if content_type := content_headers.get('content-type'):
+        if content_type := content_headers.get('content-type', []):
             entry['content_type'] = content_type[-1].split(';', 1)[0].strip()
 
         body_data = body_part.text.encode('utf-8')
@@ -454,7 +491,7 @@ class EmlParser:
 
         try:
             for number, part in enumerate(eml_parser.attachments.attachment_parts(self.msg, self.MULTIPART_RECURSION_LIMIT)):
-                attachment, data = eml_parser.attachments.describe(part, number, self.include_attachment_data)
+                attachment, data = eml_parser.attachments.describe(part, number, include_data=self.include_attachment_data)
                 entries.append(attachment)
 
                 if self.part_hook is not None:

@@ -41,7 +41,11 @@ def rewrite_links(text: str) -> str:
 
 
 def main() -> int:
-    """Write the pages, return 1 if any of them changed."""
+    """Write the pages, return 1 if any of them changed.
+
+    Returns:
+        int: The exit code, 1 if a page changed.
+    """
     changed = 0
 
     for source, page in PAGES.items():

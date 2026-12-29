@@ -11,7 +11,15 @@ _PADDING = ' ' * 10
 
 
 def is_executable_content(data: bytes, mime_type: str | None = None) -> bool:
-    """Check whether the data is a Windows (PE) or Linux (ELF) executable, by its signature or by the detected mime type."""
+    """Check whether the data is a Windows (PE) or Linux (ELF) executable, by its signature or by the detected mime type.
+
+    Args:
+        data: The content of the file.
+        mime_type: The mime type detected by libmagic, if known.
+
+    Returns:
+        bool: Whether it is an executable.
+    """
     if mime_type in eml_parser.constants.EXECUTABLE_MIME_TYPES or data.startswith(b'\x7fELF'):
         return True
 

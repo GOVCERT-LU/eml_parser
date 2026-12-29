@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Fixes
+- Fix a failure of libmagic to determine the mime type of an attachment aborting the parse with an `AttributeError` or a `ValueError`. The attachment is reported without `mime_type` and `mime_type_short`.
+### Changes
+- Internal functions take their boolean parameters by keyword only (`headers.addresses()`, `attachments.describe()`, `decode.normalize_attribute_url()`, `hosts.HostValidator`, `indicators.IndicatorFinder`, ...). The API of `EmlParser` and `decode.export_to_json()` is unchanged, and so is the result.
+- A header field which cannot be parsed is logged as a warning, not as an error, like the other malformed values.
+- New dependency `typing-extensions` on Python 3.11 only, for `override`.
+- The license is declared as the SPDX expression `AGPL-3.0-or-later` in the package metadata (PEP 639), instead of a text and a classifier.
+### Development
+- Types are checked with ty, docstrings with pydoclint, both as prek hooks; the configuration of mypy is kept for now. Coverage is measured with pytest-cov. All rules of ruff are enabled, except for the ignored ones.
+
 ## [v4.7.4]
 **Security notice:** versions 3.0.0 to 4.7.3 (older ones were not tested) can be stopped by a single small crafted message. `decode_email()` and `decode_email_bytes()` raise an uncaught exception with default options, so no result is returned and the indicators in that message are not extracted; an application which does not handle the exception can stop. Other messages are not affected, and no data is disclosed or modified. Upgrading is recommended for everyone who parses mail from untrusted senders.
 ### Security

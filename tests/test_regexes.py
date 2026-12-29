@@ -1,6 +1,7 @@
 """Tests for `eml_parser.regexes`."""
 
 import pathlib
+import typing
 
 import eml_parser.regexes
 import tests.table
@@ -73,7 +74,7 @@ class TestRegularExpressions:
 
 
 class TestIpv6Prefilter:
-    SAME_RESULT_AS_THE_PATTERN_CASES = [
+    SAME_RESULT_AS_THE_PATTERN_CASES: typing.ClassVar[list[str]] = [
         'plain text without any colon',
         'time 09:12:44 and 10:11:12:13',
         'std::vector and Add::dead',

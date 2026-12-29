@@ -5,13 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "eml_parser"
 description = "Python EML parser library"
-license = { text = "AGPLv3+" }
-license-files = { paths = ["LICENSE"] }
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [{ name = "Georges Toth", email = "georges.toth@govcert.etat.lu" }]
 keywords = ["email"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
-  "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
   "Intended Audience :: Developers",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3 :: Only",
@@ -29,6 +28,7 @@ dependencies = [
   "publicsuffixlist",
   "regex>=2026",
   "idna>=3.20",
+  "typing-extensions>=4.4; python_version < '3.12'",
 ]
 dynamic = ["version"]
 
@@ -55,11 +55,13 @@ dev = [
   "ruff>=0.16",
   "prek>=0.5.4",
   "types-regex>=2026.9.29.20261017",
+  "ty>=1.5.0",
+  "pydoclint>=0.12.1",
 ]
 test = [
   "pytest>=9.1",
   "pytest-sugar>=1.1",
-  "coverage>=7.16",
+  "pytest-cov>=7.1.0",
   "hypothesis>=6.170.15",
 ]
 
@@ -102,6 +104,19 @@ files = [
 module = "magic.*"
 ignore_missing_imports = true
 
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.analysis]
+# file-magic is an optional dependency, see the extra `filemagic`.
+allowed-unresolved-imports = ["magic"]
+
+[tool.ty.src]
+include = [
+  "eml_parser/**/*.py",
+  "scripts/**/*.py"
+]
+
 [tool.pytest.ini_options]
 minversion = "9.0"
 testpaths = [
@@ -120,63 +135,18 @@ include = [
 ]
 
 [tool.ruff.lint]
-select = [
-  "E", # pycodestyle errors
-  "W", # pycodestyle warnings
-  "F", # pyflakes
-  "I", # isort
-  "C", # flake8-comprehensions
-  "B", # flake8-bugbear
-  "D", # pydocstyle
-  "N", # pep8-naming
-  "UP", # pyupgrade
-  "YTT", # flake8-2020
-  "ANN", # flake8-annotations
-  "ASYNC", # flake8-async
-  "S", # flake8-bandit
-  "BLE", # flake8-blind-except
-  "B", # flake8-bugbear
-  "A", # flake8-builtins
-  "COM", # flake8-commas
-  "C4", # flake8-comprehensions
-  "DTZ", # flake8-datetimez
-  "EM103", # flake8-errmsg - dot-format-in-exception
-  "EXE", # flake8-executable
-  "ISC", # flake8-implicit-str-concat
-  "ICN", # flake8-import-conventions
-  "G", # flake8-logging-format
-  "INP", # flake8-no-pep420
-  "PIE", # flake8-pie
-  "T20", # flake8-print
-  "PYI", # flake8-pyi
-  "RSE", # flake8-raise
-  "RET", # flake8-return
-  "SLF", # flake8-self
-  "SLOT", # flake8-slots
-  #    "SIM",  # flake8-simplify
-  "TID", # flake8-tidy-imports
-  "TCH", # flake8-type-checking
-  "PTH", # flake8-use-pathlib
-  "TD", # flake8-todos
-  "FIX", # flake8-fixme
-  "ERA", # eradicate
-  "PL", # Pylint
-  "PLC", # Convention
-  "PLE", # Error
-  "PLR", # Refactor
-  "PLW", # Warning
-  "B904", # reraise-no-cause
-  "FLY", # flynt
-  #    "PERF",  # Perflint
-  "RUF013", # implicit-optional
-]
+select = ["ALL"]
 unfixable = ['ERA001']
 extend-select = ['Q', 'RUF100', 'C90']
+# Look-alikes of ASCII characters are what the parser has to recognise in host names and around URLs, and what its tests are about.
+allowed-confusables = ["\u00A0", "\u0430", "\u0627", "\u2003", "\u2018", "\u2019", "\u2028", "\u2029", "\uFF0E", "\uFF41", "\uFF45"]
 flake8-quotes = { inline-quotes = 'single', multiline-quotes = 'single' }
 ignore = [
   "C901", # too complex
+  "CPY001", # missing copyright notice
   "E501", # line too long
   "B008", # do not perform function call in argument defaults
+  "D1", # missing docstrings
   "ANN401", # any-type
   "ANN002", # missing-type-args
   "ANN003", # missing-type-kwargs
@@ -185,14 +155,24 @@ ignore = [
   "PLR2004", # Magic value used in comparison
   "PLW0603", # Using the global statement
   "PLR0912", # Too many branches
-  "COM812", #	missing-trailing-comma
+  "COM812", # missing-trailing-comma
   "ISC001", # single-line-implicit-string-concatenation
   "Q001", # bad-quotes-multiline-string
+  "PERF401", # list comprehension instead of a loop: explicit code is easier to read
+  "SIM108", # ternary operator instead of an `if`-`else` block: same
+  "RET504", # Unnecessary assignment to before `return` statement
+  "E111", # Indentation is not a multiple of 4
+  "E114", # Indentation is not a multiple of 4 (comment)
+  "E712", # Avoid equality comparisons to `True`
+  "TRY003", # long messages outside the exception class: messages are written where the error is raised
+  "EM101", # string literal in exception: same
+  "EM102", # f-string in exception: same
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = [
   "S101", # Use of `assert` detected
+  "FBT001", # boolean parameters are filled from the tables of test cases
   "D", # docstring
   "RET504", # Unnecessary assignment before `return` statement
 ]
@@ -209,3 +189,15 @@ quote-style = "single"
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false
+check-return-types = false
+check-yield-types = false
+skip-checking-short-docstrings = false
+allow-init-docstring = true
+check-class-attributes = true
+# Raises sections document exceptions that callers see, including ones raised by helpers, which pydoclint
+# would flag (DOC502); they are written by hand instead.
+skip-checking-raises = true

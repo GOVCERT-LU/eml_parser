@@ -13,6 +13,7 @@ import typing
 
 import regex
 
+import eml_parser.compat
 import eml_parser.constants
 import eml_parser.decode
 import eml_parser.regexes
@@ -56,7 +57,7 @@ _PARSED_HEADERS: contextvars.ContextVar[dict[tuple[email.policy.Policy, str, str
 
 
 @contextlib.contextmanager
-def parsed_header_cache() -> collections.abc.Iterator[None]:
+def parsed_header_cache() -> collections.abc.Generator[None]:
     """Parse each header value at most once while the block runs, i.e. during one parse of a message (`EmlParser.decode_email_bytes()`).
 
     The stdlib parses a header value again on every access (`get()`, `get_all()`, `items()`), and one parse of a message accesses most
@@ -80,7 +81,11 @@ class UnparsedHeaderValue(str):
 
 
 class CustomPolicy(email.policy.EmailPolicy):
-    """Custom parsing policy based on the default policy but relaxing some checks and early fixing invalid values."""
+    """Custom parsing policy based on the default policy but relaxing some checks and early fixing invalid values.
+
+    Attributes:
+        email_regex: Pattern used to extract e-mail addresses from malformed headers.
+    """
 
     email_regex: regex.Pattern[str] = eml_parser.regexes.email_no_force_tld_regex
 
@@ -88,16 +93,23 @@ class CustomPolicy(email.policy.EmailPolicy):
         """Constructor.
 
         Args:
-            email_regex (regex.Pattern[str], optional): Pattern used to extract e-mail addresses from malformed headers.
+            email_regex: Pattern used to extract e-mail addresses from malformed headers.
         """
         # Policies are immutable; the stdlib accepts any declared class attribute as keyword. The typeshed stubs do not know ours.
         custom: dict[str, typing.Any] = {'email_regex': email_regex}
         super().__init__(max_line_length=0, refold_source='none', **custom)
 
+    @eml_parser.compat.override
     def header_source_parse(self, sourcelines: list[str]) -> tuple[str, str]:
         """Store a header field, with the section numbers of its MIME parameters (`name*0`, RFC 2231) cut to a length `int()` accepts.
 
         The stdlib converts them on every access to a parameter, also while it parses the message.
+
+        Args:
+            sourcelines: The lines of the header field.
+
+        Returns:
+            tuple: The name and the value to store.
         """
         name, value = super().header_source_parse(sourcelines)
         if name.lower() in _MIME_PARAMETER_HEADERS:
@@ -105,10 +117,18 @@ class CustomPolicy(email.policy.EmailPolicy):
 
         return name, value
 
+    @eml_parser.compat.override
     def header_fetch_parse(self, name: str, value: str) -> str:
         """Pass the name/value to the parent header_fetch_parse method for proper parsing, unless the value is too long to be parsed in reasonable time.
 
         Values beyond the header parsing limits of the message (`UnparsedHeaderValue`, see `limit_header_parsing()`) are not parsed either.
+
+        Args:
+            name: The name of the header field.
+            value: The raw value.
+
+        Returns:
+            str: The parsed value, or the result of `unparsed_header_value()` if it is not parsed.
         """
         if isinstance(value, UnparsedHeaderValue):
             return self.unparsed_header_value(name, value)
@@ -126,6 +146,13 @@ class CustomPolicy(email.policy.EmailPolicy):
 
         The parameters of Content-Type and Content-Disposition are still parsed by the stdlib on every access (`get_param()`,
         `get_boundary()`, ...), quadratic in their number: 4 MB take minutes. Such values are cut after `_MAX_PARAMETER_TEXT`.
+
+        Args:
+            name: The name of the header field.
+            value: The raw value.
+
+        Returns:
+            str: The value; the default date for a *Date* field.
         """
         header = name.lower()
         if header == 'date':
@@ -145,6 +172,13 @@ class CustomPolicy(email.policy.EmailPolicy):
         Within `parsed_header_cache()` each value is parsed once and the result is reused on every further access. Exceptions are not
         cached, the value is parsed again on the next access. The warning is logged here, once per access, because `_fetch_fixed_header`
         must stay pure for the cache and would otherwise only warn on the first access.
+
+        Args:
+            name: The name of the header field.
+            value: The raw value.
+
+        Returns:
+            str: The parsed value.
         """
         cache = _PARSED_HEADERS.get()
         if cache is None:
@@ -162,10 +196,18 @@ class CustomPolicy(email.policy.EmailPolicy):
         return result
 
     def _fetch_fixed_header(self, name: str, value: str) -> tuple[str, str | None]:
-        """Pure variant of `fetch_fixed_header` which reports its warning as the second return value instead of logging it."""
+        """Pure variant of `fetch_fixed_header` which reports its warning as the second return value instead of logging it.
+
+        Args:
+            name: The name of the header field.
+            value: The raw value.
+
+        Returns:
+            tuple: The parsed value, and the warning or None.
+        """
         header = name.lower()
 
-        if header == 'message-id' and '[' in value and not self.email_regex.match(value):
+        if header == 'message-id' and '[' in value and self.email_regex.match(value) is None:
             # try workaround for bad message-id formats
             m = self.email_regex.search(value)
             if m is None:
@@ -173,32 +215,38 @@ class CustomPolicy(email.policy.EmailPolicy):
 
             value = f'<{m.group(1)}>'
         elif header == 'date':
-            return self._fetch_date(name, value)
+            return self._fetch_date(value)
         elif header in _ADDRESS_HEADERS:
             try:
                 parsed = super().header_fetch_parse(name, value)
             except RecursionError:
                 # This can happen when the recursion gets too deep in the stdlib recursive descent parser.
                 # In this case, the header is certainly pathological. We still try to extract some addresses.
-                return ', '.join(self.email_regex.findall(value)), None
+                return ', '.join(typing.cast('list[str]', self.email_regex.findall(value))), None
 
             if isinstance(parsed, email.headerregistry.BaseHeader) and any(str(defect) in _LOSSY_ADDRESS_DEFECTS for defect in parsed.defects):
                 raise LossyAddressParseError(f'Header field "{header}" cannot be parsed without losing addresses.')
 
-            return parsed, None
+            return typing.cast('str', parsed), None
 
         try:
-            return super().header_fetch_parse(name, value), None
+            return typing.cast('str', super().header_fetch_parse(name, value)), None
         except eml_parser.constants.STDLIB_HEADER_ERRORS:
             # The stdlib parsers fail on some malformed values, e.g. on a parameter `name*` without a value (IndexError) or with a
             # NUL in its RFC 2231 charset (ValueError) in Content-Type or Content-Disposition. This happens while the stdlib
             # parses the message, so the raw value is used instead.
             return self.unparsed_header_value(name, value), f'Header field "{header}" cannot be parsed, its raw value is used.'
 
-    def _fetch_date(self, name: str, value: str) -> tuple[str, str | None]:
+    def _fetch_date(self, value: str) -> tuple[str, str | None]:
         """The date of a *Date* field in ISO format, see `_fetch_fixed_header()`.
 
         The raw value is parsed: the stdlib header class rewrites it (a year `0001` becomes 2001, a zone `+0099` becomes `+0139`).
+
+        Args:
+            value: The raw value.
+
+        Returns:
+            tuple: The date, and None as there is no warning.
         """
         return eml_parser.decode.robust_string2date(value).isoformat(), None
 
@@ -214,7 +262,7 @@ def limit_header_parsing(msg: email.message.Message) -> None:
     defects of the message, as exceeding the limits is a strong sign of a crafted message.
 
     Args:
-        msg (email.message.Message): The parsed message, modified in place.
+        msg: The parsed message, modified in place.
     """
     fields = 0
     size = 0
@@ -230,7 +278,7 @@ def limit_header_parsing(msg: email.message.Message) -> None:
 
         # The one use of a private attribute of the stdlib: Message has no public interface to replace a value in place. Deleting and
         # adding the fields again would reorder them, and each deletion scans all fields, which is quadratic in their number.
-        headers: list[tuple[str, str]] = part._headers  # type: ignore[attr-defined]  # noqa: SLF001
+        headers = typing.cast('list[tuple[str, str]]', part._headers)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]  # noqa: SLF001
         always_parsed = set(eml_parser.constants.ALWAYS_PARSED_HEADERS)
 
         for i, (name, value) in enumerate(headers):

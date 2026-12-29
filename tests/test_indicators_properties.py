@@ -71,7 +71,7 @@ def idn_labels(draw: st.DrawFn) -> str:
 
 
 @st.composite
-def hosts(draw: st.DrawFn, idn: bool = False) -> str:
+def hosts(draw: st.DrawFn, *, idn: bool = False) -> str:
     labels = draw(st.lists(ascii_labels, min_size=1, max_size=3))
     if idn:
         labels[draw(st.integers(0, len(labels) - 1))] = draw(idn_labels())
@@ -101,8 +101,8 @@ class Indicator:
 
 
 @st.composite
-def urls(draw: st.DrawFn, idn: bool = False) -> Indicator:
-    host = draw(hosts(idn))
+def urls(draw: st.DrawFn, *, idn: bool = False) -> Indicator:
+    host = draw(hosts(idn=idn))
     port = f':{draw(st.integers(1, 65535))}' if draw(st.booleans()) else ''
     url = f'{draw(st.sampled_from(("http", "https", "ftp")))}://{host}{port}{draw(url_tails())}'
     return Indicator(url, 'uri', url)
@@ -178,7 +178,7 @@ def encoded(draw: st.DrawFn, text: str, *, without_semicolon: bool) -> str:
             pieces.append('&' + names[(choice >> 2) % len(names)])
             continue
         zeros = '0' * ((choice >> 2) % 4)
-        if choice % 3 == 1 or not names and choice % 2:
+        if choice % 3 == 1 or (not names and choice % 2):
             reference, digits = f'&#{zeros}{ord(character)}', '0123456789'
         else:
             x, case = ('x', 'X')[(choice >> 4) & 1], ('x', 'X')[(choice >> 5) & 1]
